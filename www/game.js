@@ -69,6 +69,59 @@
   function sfxSlash() { playTone("sawtooth", 420, 120, 0.14, 0.08); }
   function sfxDash() { playTone("triangle", 220, 560, 0.16, 0.09); }
   function sfxJump() { playTone("sine", 260, 480, 0.13, 0.08); }
+  let _noiseBuf = null;
+  function _getNoiseBuf() {
+    if (!audioCtx) return null;
+    if (!_noiseBuf) {
+      const len = Math.floor(audioCtx.sampleRate * 0.25);
+      _noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = _noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    return _noiseBuf;
+  }
+  // Surface-aware crisp footstep SFX (sand / grass / wood / stone)
+  function sfxFootstep(surface) {
+    if (muted || !audioCtx) return;
+    const t = audioCtx.currentTime;
+    const nb = _getNoiseBuf();
+    if (!nb) return;
+    const src = audioCtx.createBufferSource();
+    src.buffer = nb;
+    const flt = audioCtx.createBiquadFilter();
+    const g = audioCtx.createGain();
+    if (surface === "wood") {
+      flt.type = "bandpass";
+      flt.frequency.value = 340 + Math.random() * 70;
+      flt.Q.value = 1.6;
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      playTone("sine", 145, 72, 0.07, 0.05);
+    } else if (surface === "stone") {
+      flt.type = "bandpass";
+      flt.frequency.value = 1150 + Math.random() * 320;
+      flt.Q.value = 1.3;
+      g.gain.setValueAtTime(0.055, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+    } else {
+      // Soft beach sand / grass crunch
+      flt.type = "bandpass";
+      flt.frequency.value = 620 + Math.random() * 260;
+      flt.Q.value = 0.85;
+      g.gain.setValueAtTime(0.06, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    }
+    src.connect(flt).connect(g).connect(audioCtx.destination);
+    src.start(t);
+    src.stop(t + 0.11);
+  }
+  function sfxLand(surface) {
+    if (muted || !audioCtx) return;
+    playTone("sine", 130, 52, 0.11, 0.075);
+    sfxFootstep(surface);
+  }
+  let stepTimer = 0;
+  let _sfxWasGrounded = true;
   function sfxFrost() { playTone("triangle", 980, 1520, 0.28, 0.07); playTone("sine", 660, 1320, 0.35, 0.06); }
   function sfxUlt() { playTone("sawtooth", 140, 55, 0.45, 0.12); playTone("triangle", 520, 210, 0.35, 0.08); }
   function sfxChime() {
@@ -112,7 +165,8 @@
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
-  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.radius = 2.4;
   scene.add(sunLight);
 
   // Subtle rim light for anime crispness
@@ -535,11 +589,12 @@
   }
 
   // Shared stylized painterly textures (lightweight 64-128px CanvasTextures for Helio G88)
-  const _maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 2);
+  const _maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
   function makeStoneTexture() {
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 256;
+    c.width = 512; c.height = 512;
     const ctx = c.getContext("2d");
+    ctx.scale(2, 2);
     ctx.fillStyle = "#8f8578";
     ctx.fillRect(0, 0, 256, 256);
     const rows = 8, rh = 32, bw = 64;
@@ -573,8 +628,9 @@
   // Crisp 256x256 anime plaster/stucco texture for house walls
   function makeStuccoTexture() {
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 256;
+    c.width = 512; c.height = 512;
     const ctx = c.getContext("2d");
+    ctx.scale(2, 2);
     ctx.fillStyle = "#efe7dc";
     ctx.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 420; i++) {
@@ -600,10 +656,12 @@
   function makeCyberFacadeTextures() {
     const cDiff = document.createElement("canvas");
     const cEm = document.createElement("canvas");
-    cDiff.width = cEm.width = 256;
-    cDiff.height = cEm.height = 256;
+    cDiff.width = cEm.width = 512;
+    cDiff.height = cEm.height = 512;
     const d = cDiff.getContext("2d");
     const e = cEm.getContext("2d");
+    d.scale(2, 2);
+    e.scale(2, 2);
     d.fillStyle = "#1a243d";
     d.fillRect(0, 0, 256, 256);
     e.fillStyle = "#000000";
@@ -638,12 +696,80 @@
     const tEm = new THREE.CanvasTexture(cEm);
     tDiff.wrapS = tDiff.wrapT = THREE.RepeatWrapping;
     tEm.wrapS = tEm.wrapT = THREE.RepeatWrapping;
-    tDiff.repeat.set(3, 5);
-    tEm.repeat.set(3, 5);
+    tDiff.repeat.set(1, 1);
+    tEm.repeat.set(1, 1);
     tDiff.anisotropy = tEm.anisotropy = _maxAniso;
     tDiff.encoding = tEm.encoding = THREE.sRGBEncoding;
     return { map: tDiff, emissiveMap: tEm };
   }
+  function makeAsphaltTexture() {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 512;
+    const ctx = c.getContext("2d");
+    ctx.scale(2, 2);
+    ctx.fillStyle = "#3a4352";
+    ctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 1800; i++) {
+      const v = 42 + Math.floor(Math.random() * 44);
+      ctx.fillStyle = `rgba(${v},${v + 5},${v + 12},0.35)`;
+      ctx.fillRect(Math.random() * 256, Math.random() * 256, 2 + Math.random() * 2, 2 + Math.random() * 2);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(6, 18);
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makePavementTexture() {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 512;
+    const ctx = c.getContext("2d");
+    ctx.scale(2, 2);
+    ctx.fillStyle = "#c9bfb0";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "rgba(85,78,68,0.28)";
+    ctx.lineWidth = 3;
+    for (let x = 0; x <= 256; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
+    for (let y = 0; y <= 256; y += 64) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(256, y); ctx.stroke(); }
+    for (let r = 0; r < 4; r++) {
+      for (let col = 0; col < 4; col++) {
+        ctx.fillStyle = (r + col) % 2 === 0 ? "rgba(255,252,245,0.14)" : "rgba(110,100,88,0.08)";
+        ctx.fillRect(col * 64 + 3, r * 64 + 3, 58, 58);
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(2, 10);
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makeCyberDeckTexture() {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 512;
+    const ctx = c.getContext("2d");
+    ctx.scale(2, 2);
+    ctx.fillStyle = "#162036";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+    ctx.lineWidth = 2;
+    for (let p = 0; p <= 256; p += 64) {
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, 256); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(256, p); ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(192, 132, 252, 0.14)";
+    ctx.fillRect(0, 0, 12, 12);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(28, 28);
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  const sharedAsphaltTex = makeAsphaltTexture();
+  const sharedPavementTex = makePavementTexture();
+  const sharedCyberDeckTex = makeCyberDeckTexture();
   const sharedStuccoTex = makeStuccoTexture();
   const sharedCyberTex = makeCyberFacadeTextures();
   function makeTerracottaTexture() {
@@ -973,6 +1099,7 @@
     return tex;
   }
   const sharedWoodTex = makeWoodTexture();
+  sharedWoodTex.anisotropy = _maxAniso;
   const sharedWoodMat = new THREE.MeshLambertMaterial({ map: sharedWoodTex });
   const darkWoodMat = new THREE.MeshLambertMaterial({ color: 0x523724 });
 
@@ -1719,8 +1846,8 @@
 
     // 2. Unified Asphalt Street Grid (matching cool blue-gray diorama road 0x5c6678!)
     // Seamless intersections connecting ALL 6 neighborhood blocks into ONE road network!
-    const roadMat = new THREE.MeshLambertMaterial({ color: 0x3e4756 });
-    const walkMat = new THREE.MeshLambertMaterial({ color: 0xcbbfae });
+    const roadMat = new THREE.MeshLambertMaterial({ map: sharedAsphaltTex, color: 0xffffff });
+    const walkMat = new THREE.MeshLambertMaterial({ map: sharedPavementTex, color: 0xffffff });
     const lineMat = new THREE.MeshBasicMaterial({ color: 0xfff7dc });
 
     // Main N-S Boulevard asphalt (x in [-4.2, 4.2])
@@ -2122,6 +2249,7 @@
                   m.map.anisotropy = _maxAniso;
                 } else {
                   m.map = sharedStuccoTex;
+                  if ("bumpMap" in m) { m.bumpMap = sharedStuccoTex; m.bumpScale = 0.035; }
                   if (m.color && m.color.r > 0.7 && m.color.g > 0.7 && m.color.b > 0.7) {
                     m.color.multiplyScalar(0.90);
                   }
@@ -2194,7 +2322,7 @@
     // 1. Sleek dark slate architectural base
     const base = new THREE.Mesh(
       new THREE.PlaneGeometry(260, 260),
-      new THREE.MeshLambertMaterial({ color: 0x1f293b })
+      new THREE.MeshLambertMaterial({ map: sharedCyberDeckTex, color: 0xffffff })
     );
     base.rotation.x = -Math.PI / 2;
     base.position.y = -0.02;
@@ -2347,8 +2475,8 @@
         fg.scale.setScalar(sc);
         fg.position.set(
           -rawCenter.x * sc,
-          -rawBox.min.y * sc + 0.02,
-          -rawCenter.z * sc - 22.0
+          -rawBox.min.y * sc - 0.15,
+          -rawCenter.z * sc - 42.0
         );
         fg.traverse(function (o) {
           if (o.isMesh) {
@@ -2356,18 +2484,25 @@
             o.receiveShadow = true;
             if (o.material) {
               const mats = Array.isArray(o.material) ? o.material : [o.material];
+              const _mBox = o.geometry ? (o.geometry.boundingBox || (o.geometry.computeBoundingBox(), o.geometry.boundingBox)) : null;
+              const _isFlatBase = _mBox ? ((_mBox.max.y - _mBox.min.y) < Math.max(_mBox.max.x - _mBox.min.x, _mBox.max.z - _mBox.min.z) * 0.18) : false;
               mats.forEach(function (m) {
                 if (!m.map) {
-                  m.map = sharedCyberTex.map;
-                  m.emissiveMap = sharedCyberTex.emissiveMap;
-                  if (m.emissive) m.emissive.setHex(0xffffff);
-                  if ("emissiveIntensity" in m) m.emissiveIntensity = 0.72;
+                  if (!_isFlatBase) {
+                    m.map = sharedCyberTex.map;
+                    m.emissiveMap = sharedCyberTex.emissiveMap;
+                    if (m.emissive) m.emissive.setHex(0xffffff);
+                    if ("emissiveIntensity" in m) m.emissiveIntensity = 0.65;
+                  } else {
+                    if (m.color) m.color.setHex(0x1e293b);
+                    if (m.emissive) m.emissive.setHex(0x000000);
+                  }
                 } else {
                   m.map.encoding = THREE.sRGBEncoding;
                   m.map.anisotropy = _maxAniso;
                 }
-                if ("roughness" in m) m.roughness = 0.42;
-                if ("metalness" in m) m.metalness = 0.35;
+                if ("roughness" in m) m.roughness = _isFlatBase ? 0.68 : 0.42;
+                if ("metalness" in m) m.metalness = _isFlatBase ? 0.20 : 0.35;
                 m.needsUpdate = true;
               });
             }
@@ -2375,7 +2510,7 @@
         });
         neonWorld.add(fg);
         // Clean solid skyline district barrier just behind the Sky Plaza so player sees the whole skyline majestically
-        neonBoxes.push({ xMin: -36, xMax: 36, zMin: -58, zMax: -2.0 });
+        neonBoxes.push({ xMin: -36, xMax: 36, zMin: -78, zMax: -10.0 });
       }, undefined, function (err) {
         console.warn("Futuristic GLB error:", err); showToast("Gagal muat Neon Skyline GLB");
       });
@@ -2411,16 +2546,19 @@
           state.camYaw = Math.PI;
         }
         showToast("Sakura Hills");
+        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌸 Sakura Hills"; }
       } else if (currentDim === "neon") {
         player.position.set(0, NEON_ROAD_Y, 29.0);
         player.rotation.y = Math.PI; // Face North toward Neon Skyline Plaza!
         state.camYaw = Math.PI;
         showToast("Neon Skyline");
+        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌃 Neon Skyline"; }
       } else {
         player.position.set(beachPortalPos.x + 3.0, getTerrainHeight(beachPortalPos.x + 3.0, beachPortalPos.z), beachPortalPos.z);
         player.rotation.y = Math.PI * 0.5;
         state.camYaw = Math.PI * 0.5;
         showToast("Sunny Shore 3D");
+        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🏖️ Pantai Sunny Shore"; }
       }
       // Dimension-specific anime atmosphere & color grading (zero extra cost!)
       if (currentDim === "neon") {
@@ -2733,6 +2871,7 @@
   const player = new THREE.Group();
   const charRoot = new THREE.Group();
   player.add(charRoot);
+  scene.add(player);
 
   // Lightweight contact shadow blob (extra crisp on Helio G88)
   const blobShadow = new THREE.Mesh(
@@ -3003,27 +3142,39 @@
   });
   window.addEventListener("keyup", (e) => { keys[e.code] = false; });
 
-  // Smooth Genshin-style camera orbit (drag + wheel + mobile pinch-zoom)
-  let dragging = false, lastX = 0, lastY = 0;
+  // True Multi-Touch Camera Orbit + Independent Virtual Joystick
+  // Each finger is tracked strictly by its own pointerId so Analog + Camera + Buttons work simultaneously!
+  let joyActive = false, joyId = null;
+  let dragging = false, dragId = null, lastX = 0, lastY = 0;
   let camTargetYaw = state.camYaw, camTargetPitch = state.camPitch, camTargetDist = state.camDist;
   const activeTouches = new Map();
   let lastPinchDist = 0;
 
   canvas.addEventListener("pointerdown", (e) => {
+    if (joyActive && e.pointerId === joyId) return;
     initAudio();
     activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activeTouches.size === 1) {
-      dragging = true; lastX = e.clientX; lastY = e.clientY;
+      dragging = true;
+      dragId = e.pointerId;
+      lastX = e.clientX;
+      lastY = e.clientY;
     } else if (activeTouches.size === 2) {
       dragging = false;
+      dragId = null;
       const pts = Array.from(activeTouches.values());
       lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     }
   });
   window.addEventListener("pointermove", (e) => {
-    if (activeTouches.has(e.pointerId)) {
-      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    // 1. Update joystick finger independently (never interferes with camera!)
+    if (joyActive && e.pointerId === joyId) {
+      updateJoystick(e.clientX, e.clientY);
+      return;
     }
+    // 2. Only track camera fingers that started on the canvas
+    if (!activeTouches.has(e.pointerId)) return;
+    activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activeTouches.size === 2) {
       const pts = Array.from(activeTouches.values());
       const pd = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -3033,17 +3184,34 @@
       lastPinchDist = pd;
       return;
     }
-    if (!dragging) return;
+    if (!dragging || e.pointerId !== dragId) return;
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
-    lastX = e.clientX; lastY = e.clientY;
+    lastX = e.clientX;
+    lastY = e.clientY;
     camTargetYaw -= dx * 0.0068;
     camTargetPitch = Math.max(0.06, Math.min(1.12, camTargetPitch + dy * 0.0055));
   });
   function endPointer(e) {
-    activeTouches.delete(e.pointerId);
-    if (activeTouches.size < 2) lastPinchDist = 0;
-    if (activeTouches.size === 0) dragging = false;
+    if (joyActive && e.pointerId === joyId) {
+      endJoystick(e);
+    }
+    if (activeTouches.has(e.pointerId)) {
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) lastPinchDist = 0;
+      if (e.pointerId === dragId) {
+        if (activeTouches.size === 1) {
+          const [remId, remPos] = activeTouches.entries().next().value;
+          dragging = true;
+          dragId = remId;
+          lastX = remPos.x;
+          lastY = remPos.y;
+        } else {
+          dragging = false;
+          dragId = null;
+        }
+      }
+    }
   }
   window.addEventListener("pointerup", endPointer);
   window.addEventListener("pointercancel", endPointer);
@@ -3052,10 +3220,9 @@
     camTargetDist = Math.max(2.6, Math.min(11.5, camTargetDist + e.deltaY * 0.004));
   }, { passive: false });
 
-  // Virtual Joystick
+  // Virtual Joystick (uses window-level pointer tracking instead of blocking setPointerCapture)
   const joyZone = document.getElementById("joystick-zone");
   const joyKnob = document.getElementById("joystick-knob");
-  let joyActive = false, joyId = null;
   function updateJoystick(clientX, clientY) {
     const r = joyZone.getBoundingClientRect();
     const cx = r.left + r.width / 2;
@@ -3069,23 +3236,22 @@
     state.joyY = dy / maxR;
   }
   joyZone.addEventListener("pointerdown", (e) => {
+    if (joyActive) return;
     e.stopPropagation();
+    e.preventDefault();
     initAudio();
-    joyActive = true; joyId = e.pointerId;
-    joyZone.setPointerCapture(e.pointerId);
+    joyActive = true;
+    joyId = e.pointerId;
     updateJoystick(e.clientX, e.clientY);
   });
-  joyZone.addEventListener("pointermove", (e) => {
-    if (!joyActive || e.pointerId !== joyId) return;
-    updateJoystick(e.clientX, e.clientY);
-  });
-  function endJoystick() {
-    joyActive = false; joyId = null;
+  function endJoystick(e) {
+    if (e && e.pointerId !== undefined && e.pointerId !== joyId) return;
+    joyActive = false;
+    joyId = null;
     joyKnob.style.transform = "translate(0px, 0px)";
-    state.joyX = 0; state.joyY = 0;
+    state.joyX = 0;
+    state.joyY = 0;
   }
-  joyZone.addEventListener("pointerup", endJoystick);
-  joyZone.addEventListener("pointercancel", endJoystick);
 
   // Toast helper
   let toastTimer = null;
@@ -3875,11 +4041,54 @@
     const minCamY = (currentDim === 'neon' ? NEON_ROAD_Y : (currentDim === 'town' ? TOWN_ROAD_Y : Math.max(0.18, getTerrainHeight(camX, camZ)))) + 0.45;
     if (camY < minCamY) camY = minCamY;
     camera.position.set(camX, camY, camZ);
+    const _targetFov = (typeof smoothMag !== 'undefined' && smoothMag > 0.75) ? 56.0 : ((state.dashTimer > 0) ? 58.0 : 52.0);
+    if (Math.abs(camera.fov - _targetFov) > 0.08) {
+      camera.fov += (_targetFov - camera.fov) * Math.min(1, dt * 6.5);
+      camera.updateProjectionMatrix();
+    }
     camera.lookAt(pivotX, pivotY, pivotZ);
 
     // Keep shadow camera centered on player
     sunLight.position.set(player.position.x + 26, player.position.y + 34, player.position.z + 16);
     sunLight.target.position.copy(player.position);
+
+    // Dynamic ambient soundscape (louder waves near sea, breeze in Sakura Hills, hum in Neon, boost in rain)
+    if (oceanGain && audioCtx) {
+      let targetAmb = 0.0;
+      if (!muted) {
+        if (currentDim === "beach") {
+          const seaDist = Math.max(0, 12.0 - Math.max(0, player.position.x));
+          targetAmb = 0.075 + (1.0 - Math.min(1, seaDist / 22.0)) * 0.09;
+        } else if (currentDim === "town") {
+          targetAmb = 0.025;
+        } else {
+          targetAmb = 0.018;
+        }
+        if (weatherIdx === 2) targetAmb += 0.055; // gentle rain ambience
+      }
+      oceanGain.gain.value += (targetAmb - oceanGain.gain.value) * Math.min(1, dt * 3.0);
+    }
+
+    // Surface-aware footsteps synced to locomotion speed
+    if (state.grounded && !isSitting && smoothMag > 0.12) {
+      const interval = smoothMag > 0.72 ? 0.28 : (smoothMag > 0.42 ? 0.38 : 0.50);
+      stepTimer -= dt;
+      if (stepTimer <= 0) {
+        const onPier = (currentDim === "beach" && pierBounds &&
+          player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
+          player.position.z >= pierBounds.zMin && player.position.z <= pierBounds.zMax);
+        const surf = (currentDim === "town" || currentDim === "neon") ? "stone" : (onPier ? "wood" : "sand");
+        sfxFootstep(surf);
+        stepTimer = interval;
+      }
+    } else {
+      stepTimer = 0.08;
+    }
+    if (!_sfxWasGrounded && state.grounded && !isSitting) {
+      const surf = (currentDim === "town" || currentDim === "neon") ? "stone" : "sand";
+      sfxLand(surf);
+    }
+    _sfxWasGrounded = state.grounded;
     sunLight.target.updateMatrixWorld();
 
     // Update minimap & render

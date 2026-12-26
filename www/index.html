@@ -223,6 +223,23 @@
   }
   .dim-item:hover, .dim-item:active { background: rgba(255, 255, 255, 0.14); }
   .dim-item.active { background: rgba(56, 189, 248, 0.26); color: #7dd3fc; border: 1px solid rgba(125, 211, 252, 0.4); }
+  /* Cinematic subtle film vignette (0 GPU cost) */
+  #vignette {
+    position: absolute; inset: 0; pointer-events: none; z-index: 4;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 60%, rgba(10,18,38,0.28) 100%);
+  }
+  /* Crisp active dimension badge */
+  .dim-badge {
+    margin-top: 6px; padding: 3px 10px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.56); backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.3px; color: #f1f5f9;
+    display: inline-flex; align-items: center; gap: 5px;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.45);
+  }
+  /* Snappy tactile press feedback on mobile buttons */
+  .act-btn:active, .util-btn:active, .dim-item:active { transform: scale(0.92); transition: transform 0.08s ease; }
 </style>
 </head>
 <body>
@@ -230,7 +247,8 @@
   <canvas id="scene-canvas"></canvas>
 
   <div id="portal-fade" style="position:fixed;inset:0;background:radial-gradient(circle,#ffffff 0%,#b8f3ff 65%,#7ec8ff 100%);opacity:0;pointer-events:none;z-index:99;transition:opacity 0.36s ease;"></div>
-<div class="hud">
+<div id="vignette"></div>
+  <div class="hud">
     <!-- Top Left -->
     <div class="tl-panel">
       <div class="minimap-wrap">
@@ -266,6 +284,7 @@
           <div id="q1">• Kunjungi Cottage Pantai</div>
           <div id="q2">• Sentuh Kristal Shrine</div>
         </div>
+        <div class="dim-badge" id="dim-badge">🏖️ Pantai Sunny Shore</div>
       </div>
     </div>
 
