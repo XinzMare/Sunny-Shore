@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -12,31 +15,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Siapkan folder www & bundle Three.js offline
+      - name: Verify multi-file assets & bundle Three.js offline
         run: |
-          mkdir -p www
-          if [ -f "index.html" ]; then mv index.html www/index.html; fi
+          mkdir -p www/assets
           curl -fsSL https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js -o www/three.min.js
           curl -fsSL https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js -o www/GLTFLoader.js
-          ls -lh www/
+          ls -lh www/ www/assets/
 
       - name: Install Capacitor
         run: npm install
 
-      - name: Add & Sync Android platform
+      - name: Add Android platform, lock landscape & sync
         run: |
           if [ ! -d "android" ]; then npx cap add android; fi
+          python3 - << 'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          if "android:screenOrientation=" not in s:
+              s = s.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"',
+                  1
+              )
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
+              print("Locked MainActivity to sensorLandscape.")
+          PY
           npx cap sync android
 
       - name: Build Debug APK
@@ -50,3 +66,13 @@ jobs:
         with:
           name: sunny-shore-3d-apk-offline
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Sunny Shore 3D v1.0.${{ github.run_number }}
+          body: "Build APK otomatis (multi-file + HIKARI 22 tulang GPU fix + 34 animasi 24 FPS)."
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
