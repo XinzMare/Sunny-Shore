@@ -1,0 +1,12 @@
+{
+  "appId": "com.sunnyshore.game",
+  "appName": "Sunny Shore 3D",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#161d38"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
