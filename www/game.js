@@ -2624,7 +2624,7 @@
   // ------------------------------------------------------------------
   // [multi-file] GARDEN_SET_BASE64 moved to ./assets/
   const gardenPlacements = [
-    { dim: "beach", x: -5.6, z: -1.4, rot: 1.48 },   // Cozy cottage ocean-view patio
+    { dim: "beach", x: -7.4, z: -2.4, rot: 1.48 },   // Cozy cottage ocean-view patio (clear of steps!)
     { dim: "town",  x: -29.5, z:  0.0, rot: 1.57 },  // West green park lawn (inside park, far from road!)
     { dim: "town",  x:  29.5, z:  0.0, rot: -1.57 }  // East green park lawn (inside park, far from road!)
   ];
@@ -2670,7 +2670,7 @@
             sitSpots.push({ dim: gp.dim, x: sx, z: sz, y: gy - 0.02, yaw: faceYaw, label: "Kursi Kayu" });
           }
         });
-      }, function (err) {
+      }, undefined, function (err) {
         console.warn("Garden set GLB error:", err);
       });
     } catch (e) {
@@ -2685,8 +2685,49 @@
       isSitting = false;
       sitTransitionTimer = -0.45;
       if (activeSeat) {
-        player.position.x = activeSeat.x + Math.sin(activeSeat.yaw) * 0.65;
-        player.position.z = activeSeat.z + Math.cos(activeSeat.yaw) * 0.65;
+        function _isBlocked(tx, tz) {
+          if (currentDim === "town") {
+            for (let i = 0; i < townCircleColliders.length; i++) {
+              const c = townCircleColliders[i];
+              if (Math.hypot(tx - c.x, tz - c.z) < c.r + 0.35) return true;
+            }
+            for (let i = 0; i < townBoxes.length; i++) {
+              const b = townBoxes[i];
+              if (tx >= b.xMin - 0.3 && tx <= b.xMax + 0.3 && tz >= b.zMin - 0.3 && tz <= b.zMax + 0.3) return true;
+            }
+          } else if (currentDim === "beach") {
+            for (let i = 0; i < circleColliders.length; i++) {
+              const c = circleColliders[i];
+              if (Math.hypot(tx - c.x, tz - c.z) < c.r + 0.35) return true;
+            }
+          } else if (currentDim === "neon") {
+            for (let i = 0; i < neonCircleColliders.length; i++) {
+              const c = neonCircleColliders[i];
+              if (Math.hypot(tx - c.x, tz - c.z) < c.r + 0.35) return true;
+            }
+            for (let i = 0; i < neonBoxes.length; i++) {
+              const b = neonBoxes[i];
+              if (tx >= b.xMin - 0.3 && tx <= b.xMax + 0.3 && tz >= b.zMin - 0.3 && tz <= b.zMax + 0.3) return true;
+            }
+          }
+          return false;
+        }
+        const _baseY = activeSeat.yaw;
+        const _dirs = [_baseY + Math.PI, _baseY, _baseY + Math.PI * 0.5, _baseY - Math.PI * 0.5];
+        const _dists = [1.45, 2.0, 2.55];
+        let _ex = activeSeat.x + Math.sin(_baseY + Math.PI) * 1.45;
+        let _ez = activeSeat.z + Math.cos(_baseY + Math.PI) * 1.45;
+        let _found = false;
+        for (let di = 0; di < _dists.length && !_found; di++) {
+          for (let ai = 0; ai < _dirs.length && !_found; ai++) {
+            const tx = activeSeat.x + Math.sin(_dirs[ai]) * _dists[di];
+            const tz = activeSeat.z + Math.cos(_dirs[ai]) * _dists[di];
+            if (!_isBlocked(tx, tz)) { _ex = tx; _ez = tz; _found = true; }
+          }
+        }
+        player.position.x = _ex;
+        player.position.z = _ez;
+        if (currentDim === "beach") player.position.y = Math.max(-0.08, getTerrainHeight(_ex, _ez));
         activeSeat = null;
       }
       sitBtn.textContent = "🪑 Duduk";
@@ -3021,15 +3062,20 @@
             obj.frustumCulled = false;
             if (obj.material) {
               const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-              mats.forEach(function (m) {
-                m.side = THREE.DoubleSide;
-                m.visible = true;
-                if (m.transparent && m.opacity < 0.05) { m.opacity = 1.0; }
-                if (m.map) m.map.encoding = THREE.sRGBEncoding;
-                if ("roughness" in m) m.roughness = 0.85;
-                if ("metalness" in m) m.metalness = 0.02;
-                m.needsUpdate = true;
+              const newMats = mats.map(function (m) {
+                if (m.map) {
+                  m.map.encoding = THREE.sRGBEncoding;
+                  m.map.anisotropy = _maxAniso;
+                }
+                return new THREE.MeshLambertMaterial({
+                  map: m.map || null,
+                  color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+                  side: THREE.DoubleSide,
+                  skinning: !!obj.isSkinnedMesh,
+                  alphaTest: (m.alphaTest && m.alphaTest > 0) ? m.alphaTest : 0
+                });
               });
+              obj.material = Array.isArray(obj.material) ? newMats : newMats[0];
             }
           }
         });
@@ -3069,7 +3115,8 @@
           showToast("Model HIKARI kosong (0 mesh)");
         }
         glbLoaded = true;
-        showToast("HIKARI aktif (" + _hkMeshes + " mesh, " + _hkBones + " tulang GPU, 34 animasi 24 FPS)");
+        const _glErr = renderer.getContext ? renderer.getContext().getError() : -1;
+        showToast("HIKARI aktif (" + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
       }, undefined, function (err) {
         console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err));
       });
