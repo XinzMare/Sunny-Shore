@@ -87,6 +87,9 @@
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.94;
+  // Critical Mali-G52 MC2 / Android WebView fix: force mat4 uniform array skinning (88 vec4s for 22 bones)
+  // instead of OES_texture_float vertex boneTexture, which silently draws 0 pixels on several mobile GPUs!
+  if (renderer.capabilities) renderer.capabilities.floatVertexTextures = false;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -2153,8 +2156,8 @@
             townBoxes.push({ xMin: xMin, xMax: xMax, zMin: zMin, zMax: zMax });
           });
         });
-      }, function (err) {
-        console.warn("Diorama GLB error:", err);
+      }, undefined, function (err) {
+        console.warn("Diorama GLB error:", err); showToast("Gagal muat Sakura Hills GLB");
       });
     } catch (e) {
       console.warn("Diorama load error:", e);
@@ -2373,8 +2376,8 @@
         neonWorld.add(fg);
         // Clean solid skyline district barrier just behind the Sky Plaza so player sees the whole skyline majestically
         neonBoxes.push({ xMin: -36, xMax: 36, zMin: -58, zMax: -2.0 });
-      }, function (err) {
-        console.warn("Futuristic GLB error:", err);
+      }, undefined, function (err) {
+        console.warn("Futuristic GLB error:", err); showToast("Gagal muat Neon Skyline GLB");
       });
     } catch (e) {
       console.warn("Futuristic load error:", e);
@@ -2391,25 +2394,13 @@
     if (fade) fade.style.opacity = "1";
     sfxChime();
     setTimeout(function () {
+      try {
       const prevDim = currentDim;
       currentDim = targetDim;
       beachWorld.visible = (currentDim === "beach");
       townWorld.visible = (currentDim === "town");
       neonWorld.visible = (currentDim === "neon");
-      if (currentDim === "neon") {
-        nextX = Math.max(-24, Math.min(24, player.position.x + mx * dt));
-        nextZ = Math.max(-1.5, Math.min(35.5, player.position.z + mz * dt));
-        for (let i = 0; i < neonCircleColliders.length; i++) {
-          const c = neonCircleColliders[i];
-          if (Math.hypot(nextX - c.x, nextZ - c.z) < c.r) { blocked = true; break; }
-        }
-        if (!blocked) {
-          for (let i = 0; i < neonBoxes.length; i++) {
-            const b = neonBoxes[i];
-            if (nextX >= b.xMin && nextX <= b.xMax && nextZ >= b.zMin && nextZ <= b.zMax) { blocked = true; break; }
-          }
-        }
-      } else if (currentDim === "town") {
+      if (currentDim === "town") {
         if (prevDim === "neon") {
           player.position.set(0, TOWN_ROAD_Y, -52.0);
           player.rotation.y = 0; // Face South back toward boulevard & plaza!
@@ -2476,10 +2467,15 @@
       isSitting = false; activeSeat = null; sitBtn.classList.remove('show');
       state.velY = 0;
       state.grounded = true;
-      setTimeout(function () {
-        if (fade) fade.style.opacity = "0";
-        portalTransitioning = false;
-      }, 90);
+      } catch (err) {
+        console.warn("switchDimension error:", err);
+        showToast("Error pindah dunia: " + (err && err.message ? err.message : err));
+      } finally {
+        setTimeout(function () {
+          if (fade) fade.style.opacity = "0";
+          portalTransitioning = false;
+        }, 90);
+      }
     }, 360);
   }
 
@@ -2935,7 +2931,7 @@
         }
         glbLoaded = true;
         showToast("HIKARI aktif (" + _hkMeshes + " mesh, " + _hkBones + " tulang GPU, 34 animasi 24 FPS)");
-      }, function (err) {
+      }, undefined, function (err) {
         console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err));
       });
     } catch (e) {
