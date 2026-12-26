@@ -1,0 +1,4015 @@
+
+(function () {
+  "use strict";
+
+  // ------------------------------------------------------------------
+  // 1. Audio Engine (Web Audio API, no external files)
+  // ------------------------------------------------------------------
+  let audioCtx = null;
+  let muted = false;
+  let oceanGain = null;
+
+  function initAudio() {
+    if (audioCtx) {
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      audioCtx = new AC();
+      // Soft coastal wave ambience (filtered noise)
+      const bufSize = audioCtx.sampleRate * 2;
+      const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufSize; i++) {
+        const white = Math.random() * 2 - 1;
+        data[i] = (lastOut + 0.02 * white) / 1.02;
+        lastOut = data[i];
+        data[i] *= 2.4;
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buf;
+      noise.loop = true;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 340;
+      oceanGain = audioCtx.createGain();
+      oceanGain.gain.value = muted ? 0 : 0.08;
+      // Gentle wave swell LFO
+      const lfo = audioCtx.createOscillator();
+      lfo.frequency.value = 0.14;
+      const lfoGain = audioCtx.createGain();
+      lfoGain.gain.value = 0.03;
+      lfo.connect(lfoGain).connect(oceanGain.gain);
+      noise.connect(filter).connect(oceanGain).connect(audioCtx.destination);
+      noise.start();
+      lfo.start();
+    } catch (e) {
+      audioCtx = null;
+    }
+  }
+
+  function playTone(type, f1, f2, dur, vol) {
+    if (muted || !audioCtx) return;
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f1, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, f2), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(g).connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  function sfxSlash() { playTone("sawtooth", 420, 120, 0.14, 0.08); }
+  function sfxDash() { playTone("triangle", 220, 560, 0.16, 0.09); }
+  function sfxJump() { playTone("sine", 260, 480, 0.13, 0.08); }
+  function sfxFrost() { playTone("triangle", 980, 1520, 0.28, 0.07); playTone("sine", 660, 1320, 0.35, 0.06); }
+  function sfxUlt() { playTone("sawtooth", 140, 55, 0.45, 0.12); playTone("triangle", 520, 210, 0.35, 0.08); }
+  function sfxChime() {
+    playTone("sine", 523.25, 523.25, 0.35, 0.09);
+    setTimeout(() => playTone("sine", 659.25, 659.25, 0.38, 0.09), 90);
+    setTimeout(() => playTone("sine", 783.99, 783.99, 0.5, 0.09), 180);
+  }
+
+  // ------------------------------------------------------------------
+  // 2. Scene, Renderer & Lightweight Lighting Presets
+  // ------------------------------------------------------------------
+  const canvas = document.getElementById("scene-canvas");
+  const container = document.getElementById("game-container");
+  const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.94;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.2, 260);
+  scene.fog = new THREE.FogExp2(0x78c4fa, 0.0036);
+
+  const hemiLight = new THREE.HemisphereLight(0x6ec4ff, 0x4c7c2c, 0.54);
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xffe1a0, 1.25);
+  sunLight.position.set(28, 36, 18);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.width = 1024;
+  sunLight.shadow.mapSize.height = 1024;
+  sunLight.shadow.camera.near = 2;
+  sunLight.shadow.camera.far = 95;
+  const d = 26;
+  sunLight.shadow.camera.left = -d;
+  sunLight.shadow.camera.right = d;
+  sunLight.shadow.camera.top = d;
+  sunLight.shadow.camera.bottom = -d;
+  sunLight.shadow.bias = -0.0005;
+  scene.add(sunLight);
+
+  // Subtle rim light for anime crispness
+  const rimLight = new THREE.DirectionalLight(0x7cc8ff, 0.34);
+  rimLight.position.set(-20, 12, -16);
+  scene.add(rimLight);
+
+  // Dimension root groups (GTA-SA clean culling: only active dimension renders!)
+  const beachWorld = new THREE.Group();
+  scene.add(beachWorld);
+  const townWorld = new THREE.Group();
+  townWorld.visible = false;
+  scene.add(townWorld);
+  const neonWorld = new THREE.Group();
+  neonWorld.visible = false;
+  scene.add(neonWorld);
+  let currentDim = "beach"; // "beach" | "town" | "neon"
+  let portalCooldown = 0;
+  // Interactive Seat Registry (all chairs & benches across all dimensions!)
+  const sitSpots = []; // { dim, x, z, y, yaw, label }
+  let isSitting = false;
+  let activeSeat = null;
+  let nearestSeat = null;
+  let sitTransitionTimer = 0; // >0 playing Sit Down, <0 playing Stand Up
+  const sitBtn = document.getElementById("btn-sit");
+  function makeSoftGlowTex(innerHex, midHex) {
+    const cv = document.createElement("canvas");
+    cv.width = 128; cv.height = 128;
+    const ctx = cv.getContext("2d");
+    const gr = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    gr.addColorStop(0, innerHex);
+    gr.addColorStop(0.45, midHex);
+    gr.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(cv);
+  }
+  const glowCyanTex = makeSoftGlowTex("rgba(180,250,255,0.95)", "rgba(56,220,255,0.35)");
+  const glowPinkTex = makeSoftGlowTex("rgba(255,220,240,0.95)", "rgba(255,130,200,0.35)");
+  const glowWarmTex = makeSoftGlowTex("rgba(255,245,200,0.9)", "rgba(255,200,100,0.28)");
+  const portalHalos = [];
+
+  // Dynamic Weather System (Helio G88 ultra-light: 1 draw call rain + 1 draw call fireflies!)
+  let weatherIdx = 0; // 0 = Cerah, 1 = Kabut, 2 = Hujan
+  const weatherPresets = [
+    { name: "Cerah", icon: "🌤️", fogMul: 1.0, sunMul: 1.0, skyTint: null },
+    { name: "Kabut", icon: "🌫️", fogMul: 3.1, sunMul: 0.72, skyTint: 0xd8e4ef },
+    { name: "Hujan", icon: "🌧️", fogMul: 2.35, sunMul: 0.58, skyTint: 0x8ea2b8 }
+  ];
+
+  // Rain streaks (220 diagonal falling lines centered around player)
+  const RAIN_COUNT = 220;
+  const rainPos = new Float32Array(RAIN_COUNT * 2 * 3);
+  const rainOffsets = new Float32Array(RAIN_COUNT * 3);
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    const ox = (Math.random() - 0.5) * 36;
+    const oy = Math.random() * 18;
+    const oz = (Math.random() - 0.5) * 36;
+    rainOffsets[i * 3] = ox;
+    rainOffsets[i * 3 + 1] = oy;
+    rainOffsets[i * 3 + 2] = oz;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute("position", new THREE.BufferAttribute(rainPos, 3));
+  const rainMat = new THREE.LineBasicMaterial({ color: 0xcbe8ff, transparent: true, opacity: 0.48, depthWrite: false });
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.visible = false;
+  rainLines.frustumCulled = false;
+  scene.add(rainLines);
+
+  // Fireflies (48 warm golden-green glowing dots at night!)
+  const FLY_COUNT = 48;
+  const flyPos = new Float32Array(FLY_COUNT * 3);
+  const flySeed = [];
+  for (let i = 0; i < FLY_COUNT; i++) {
+    flySeed.push({
+      ox: (Math.random() - 0.5) * 28,
+      oy: 0.7 + Math.random() * 3.8,
+      oz: (Math.random() - 0.5) * 28,
+      ph: Math.random() * Math.PI * 2,
+      sp: 0.6 + Math.random() * 0.9
+    });
+  }
+  const flyGeo = new THREE.BufferGeometry();
+  flyGeo.setAttribute("position", new THREE.BufferAttribute(flyPos, 3));
+  const flyMat = new THREE.PointsMaterial({
+    map: glowWarmTex, color: 0xd9ff73, size: 0.55,
+    transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const fireflies = new THREE.Points(flyGeo, flyMat);
+  fireflies.visible = false;
+  fireflies.frustumCulled = false;
+  scene.add(fireflies);
+
+  // Twinkling anime starfield (1 draw call, auto-visible at Malam & Neon Skyline!)
+  const STAR_COUNT = 180;
+  const starPos = new Float32Array(STAR_COUNT * 3);
+  for (let i = 0; i < STAR_COUNT; i++) {
+    const th = Math.random() * Math.PI * 2;
+    const ph = 0.08 + Math.random() * 0.44;
+    const rad = 115 + Math.random() * 25;
+    starPos[i * 3] = Math.cos(th) * Math.cos(ph) * rad;
+    starPos[i * 3 + 1] = Math.sin(ph) * rad + 8;
+    starPos[i * 3 + 2] = Math.sin(th) * Math.cos(ph) * rad;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
+  const starMat = new THREE.PointsMaterial({ color: 0xfff8e7, size: 1.15, transparent: true, opacity: 0.85, depthWrite: false, fog: false });
+  const starField = new THREE.Points(starGeo, starMat);
+  starField.visible = false;
+  starField.frustumCulled = false;
+  scene.add(starField);
+  const _particleDummy = new THREE.Object3D();
+
+  // Graphics mode toggle (Helio G88 friendly)
+  let highGfx = false;
+  const btnGfx = document.getElementById("btn-gfx");
+  const gfxLabel = document.getElementById("gfx-label");
+
+  // Time-of-day presets
+  const timePresets = [
+    {
+      name: "Siang", icon: "☀️",
+      fog: 0x78c4fa, skyTop: 0x1a68d6, skyMid: 0x4ea6f5, skyBot: 0xbce6ff,
+      sunCol: 0xffe1a0, sunInt: 1.25, hemiSky: 0x6ec4ff, hemiGnd: 0x4c7c2c, hemiInt: 0.54,
+      waterShallow: 0x22c8c4, waterDeep: 0x0b5f87, windowGlow: 0xffcf63, exposure: 0.94
+    },
+    {
+      name: "Senja", icon: "🌅",
+      fog: 0xe68d6a, skyTop: 0x413275, skyMid: 0xd96159, skyBot: 0xffb366,
+      sunCol: 0xff9b4a, sunInt: 1.28, hemiSky: 0xffb58a, hemiGnd: 0x4f3d42, hemiInt: 0.52,
+      waterShallow: 0x2d9fa8, waterDeep: 0x123e5e, windowGlow: 0xffb740, exposure: 0.96
+    },
+    {
+      name: "Malam", icon: "🌙",
+      fog: 0x132242, skyTop: 0x070f24, skyMid: 0x122347, skyBot: 0x223b66,
+      sunCol: 0x99c6ff, sunInt: 0.58, hemiSky: 0x4a6db5, hemiGnd: 0x1a263a, hemiInt: 0.44,
+      waterShallow: 0x18566e, waterDeep: 0x081e36, windowGlow: 0xffca57, exposure: 0.92
+    }
+  ];
+  let timeIdx = 0;
+
+  // ------------------------------------------------------------------
+  // 3. Sky Dome using user's Anime Skybox (1536x768 optimized for Helio G88)
+  // ------------------------------------------------------------------
+  const skyTex = new THREE.TextureLoader().load("./assets/skybox_4k.jpg");
+  skyTex.encoding = THREE.sRGBEncoding;
+  const skyUniforms = {
+    uTopColor: { value: new THREE.Color(timePresets[0].skyTop) },
+    uMidColor: { value: new THREE.Color(timePresets[0].skyMid) },
+    uBotColor: { value: new THREE.Color(timePresets[0].skyBot) },
+    uTime: { value: 0 }
+  };
+  const skyGeo = new THREE.SphereGeometry(210, 32, 20);
+  const skyMat = new THREE.MeshBasicMaterial({
+    map: skyTex,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    color: 0xffffff
+  });
+  const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.rotation.y = 2.15; // Frame the big fluffy clouds & sun nicely over the ocean!
+  scene.add(skyDome);
+
+  // ------------------------------------------------------------------
+  // 4. Shared Terrain Height & Coastline Math
+  // ------------------------------------------------------------------
+  // Shoreline curves organically along Z
+  function shorelineX(z) {
+    return 1.8 + Math.sin(z * 0.055) * 2.4 + Math.cos(z * 0.025 + 0.6) * 1.6;
+  }
+  function pathCenterX(z) {
+    return shorelineX(z) - 6.8 + Math.sin(z * 0.07) * 1.5;
+  }
+  // Shared Neighborhood Diorama placement (flush level terrace!)
+  const dioramaPos = { x: -24.5, z: 18.5 };
+  const dioramaRot = 0.72;
+  const dioramaHalf = 12.0;
+  const dioramaGroundY = 1.45;
+  const dioramaCos = Math.cos(dioramaRot);
+  const dioramaSin = Math.sin(dioramaRot);
+  function worldToDioramaLocal(x, z) {
+    const dx = x - dioramaPos.x;
+    const dz = z - dioramaPos.z;
+    return {
+      lx: dx * dioramaCos - dz * dioramaSin,
+      lz: dx * dioramaSin + dz * dioramaCos
+    };
+  }
+  const dioramaHouses = [
+    { xMin: -9.85, xMax: -2.35, zMin: -9.45, zMax: -4.15 }, // NW house
+    { xMin:  0.95, xMax:  9.55, zMin: -9.95, zMax: -4.15 }, // NE house
+    { xMin: -8.25, xMax: -2.30, zMin:  4.15, zMax:  8.95 }, // SW house
+    { xMin:  1.90, xMax:  7.05, zMin:  4.15, zMax:  9.45 }  // SE house
+  ];
+
+  function getTerrainHeight(x, z) {
+    const sx = shorelineX(z);
+    const dx = x - sx; // positive = ocean side, negative = land side
+    let h = 0;
+    if (dx > 0) {
+      // Smooth beach slope under turquoise water
+      h = -Math.min(2.8, dx * 0.18 + dx * dx * 0.004);
+    } else {
+      const landDist = -dx;
+      // Gentle rise from wet sand to grassy meadow
+      h = Math.min(1.15, landDist * 0.14) + Math.max(0, (landDist - 12) * 0.055);
+      // Soft rolling meadow undulation away from cottage flat pad
+      const distCottage = Math.hypot(x + 9.2, z - 2.0);
+      const flatMask = Math.min(1, Math.max(0, (distCottage - 5.5) / 5.0));
+      h += (Math.sin(x * 0.085) * Math.cos(z * 0.075) * 0.45) * flatMask;
+      // Distant gentle hills
+      if (landDist > 26) {
+        h += Math.pow((landDist - 26) * 0.16, 1.45) * (0.65 + 0.35 * Math.sin(z * 0.08));
+      }
+      // (Neighborhood Diorama moved to its own dedicated Sakura Hills dimension!)
+    }
+    return h;
+  }
+
+  // Procedural stylized ground texture (zero noise mud, clean painterly strokes)
+  function createTerrainMesh() {
+    const geo = new THREE.PlaneGeometry(160, 190, 96, 110);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const cSandWet = new THREE.Color(0xb88f59);
+    const cSand = new THREE.Color(0xe0b26e);
+    const cPath = new THREE.Color(0xb67f48);
+    const cPathEdge = new THREE.Color(0x8e6f3b);
+    const cGrass = new THREE.Color(0x3b8f2b);
+    const cGrassSun = new THREE.Color(0x5db834);
+    const cTmp = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const y = getTerrainHeight(x, z);
+      pos.setY(i, y);
+
+      const sx = shorelineX(z);
+      const dx = x - sx;
+      const px = Math.abs(x - pathCenterX(z));
+
+      if (dx > -0.5) {
+        const t = Math.min(1, Math.max(0, (dx + 0.5) / 2.5));
+        cTmp.copy(cSand).lerp(cSandWet, t);
+      } else if (dx > -4.2) {
+        const t = Math.min(1, Math.max(0, (-dx - 0.5) / 3.7));
+        cTmp.copy(cSand).lerp(cGrass, Math.pow(t, 1.8));
+      } else {
+        const n = 0.5 + 0.5 * Math.sin(x * 0.14 + z * 0.11);
+        cTmp.copy(cGrass).lerp(cGrassSun, n * 0.7);
+      }
+
+      // Cozy dirt road curving along coastline
+      if (dx < -3.0 && px < 2.2) {
+        const pt = 1 - Math.min(1, px / 2.2);
+        const roadBlend = Math.pow(pt, 1.15);
+        const edgeCol = px > 1.35 ? cPathEdge : cPath;
+        cTmp.lerp(edgeCol, roadBlend * 0.92);
+      }
+
+      // Flat warm earth right around cottage doorstep
+      const dc = Math.hypot(x + 7.2, z - 2.2);
+      if (dc < 3.4) {
+        cTmp.lerp(cPath, (1 - dc / 3.4) * 0.55);
+      }
+
+      colors[i * 3] = cTmp.r;
+      colors[i * 3 + 1] = cTmp.g;
+      colors[i * 3 + 2] = cTmp.b;
+    }
+
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    const tc = document.createElement("canvas");
+    tc.width = 128; tc.height = 128;
+    const tctx = tc.getContext("2d");
+    tctx.fillStyle = "#f4f4f4";
+    tctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 220; i++) {
+      const a = 0.03 + Math.random() * 0.06;
+      tctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(80,100,60,${a})`;
+      tctx.fillRect(Math.random() * 128, Math.random() * 128, 4 + Math.random() * 12, 2 + Math.random() * 4);
+    }
+    const tTex = new THREE.CanvasTexture(tc);
+    tTex.wrapS = tTex.wrapT = THREE.RepeatWrapping;
+    tTex.repeat.set(18, 22);
+    tTex.encoding = THREE.sRGBEncoding;
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tTex });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+  beachWorld.add(createTerrainMesh());
+
+  // ------------------------------------------------------------------
+  // 5. Stylized Turquoise Ocean with Animated Shoreline Foam Shader
+  // ------------------------------------------------------------------
+  // Ocean Waves (adapted from vinish.dev CC BY 4.0 ocean-waves.js for Three.js r128 & Helio G88)
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uShallow: { value: new THREE.Color(timePresets[0].waterShallow) },
+    uDeep: { value: new THREE.Color(timePresets[0].waterDeep) },
+    uFoam: { value: new THREE.Color(0xf8ffff) },
+    uSkyColor: { value: new THREE.Color(timePresets[0].skyMid) },
+    uSunColor: { value: new THREE.Color(timePresets[0].sunCol) },
+    uSunDir: { value: new THREE.Vector3(0.45, 0.7, 0.55).normalize() },
+    uHeight: { value: 0.44 },
+    uScale: { value: 0.55 },
+    uFoamAmt: { value: 0.58 }
+  };
+  const waterGeo = new THREE.PlaneGeometry(140, 190, 96, 124);
+  waterGeo.rotateX(-Math.PI / 2);
+  waterGeo.translate(62, 0.04, 0);
+  const waterMat = new THREE.ShaderMaterial({
+    name: "OceanWaves",
+    uniforms: waterUniforms,
+    vertexShader: [
+      "uniform float uTime; uniform float uHeight; uniform float uScale;",
+      "varying vec3 vWorld;",
+      "float waves(vec2 p, int n) {",
+      "  float a = 0.0, w = 1.0, sum = 0.0, f = 1.0, ang = 0.0; p *= 0.42 * uScale;",
+      "  for (int i = 0; i < 10; i++) {",
+      "    if (i >= n) break;",
+      "    vec2 d = vec2(sin(ang), cos(ang)); float x = dot(d, p) * f + uTime * (1.1 + 0.12 * float(i)), k = exp(sin(x) - 1.0);",
+      "    p -= d * k * cos(x) * w * 0.32; a += k * w; sum += w; w *= 0.8; f *= 1.19; ang += 1232.4;",
+      "  }",
+      "  return a / sum;",
+      "}",
+      "void main() {",
+      "  vec3 p = position;",
+      "  vec4 wp0 = modelMatrix * vec4(p, 1.0);",
+      "  p.y += (waves(wp0.xz, 6) - 0.35) * uHeight * 1.4;",
+      "  vec4 wp = modelMatrix * vec4(p, 1.0);",
+      "  vWorld = wp.xyz;",
+      "  gl_Position = projectionMatrix * viewMatrix * wp;",
+      "}"
+    ].join("\n"),
+    fragmentShader: [
+      "uniform float uTime; uniform vec3 uSunDir; uniform float uHeight; uniform float uScale; uniform float uFoamAmt;",
+      "uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uSkyColor; uniform vec3 uSunColor;",
+      "varying vec3 vWorld;",
+      "float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }",
+      "float noise(vec3 p) {",
+      "  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);",
+      "  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),",
+      "             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);",
+      "}",
+      "float waves(vec2 p, int n) {",
+      "  float a = 0.0, w = 1.0, sum = 0.0, f = 1.0, ang = 0.0; p *= 0.42 * uScale;",
+      "  for (int i = 0; i < 12; i++) {",
+      "    if (i >= n) break;",
+      "    vec2 d = vec2(sin(ang), cos(ang)); float x = dot(d, p) * f + uTime * (1.1 + 0.12 * float(i)), k = exp(sin(x) - 1.0);",
+      "    p -= d * k * cos(x) * w * 0.32; a += k * w; sum += w; w *= 0.8; f *= 1.19; ang += 1232.4;",
+      "  }",
+      "  return a / sum;",
+      "}",
+      "void main() {",
+      "  vec2 q = vWorld.xz; float far = length(cameraPosition - vWorld), e = 0.04 + far * 0.002;",
+      "  float h = waves(q, 10), hx = waves(q + vec2(e, 0.0), 10), hz = waves(q + vec2(0.0, e), 10);",
+      "  float flatten = 1.0 / (1.0 + far * 0.016);",
+      "  vec3 n = normalize(vec3((h - hx) / e * uHeight * 1.9 * flatten, 1.0, (h - hz) / e * uHeight * 1.9 * flatten));",
+      "  vec3 v = normalize(cameraPosition - vWorld), r = reflect(-v, n); r.y = abs(r.y);",
+      "  float fres = 0.03 + 0.97 * pow(1.0 - max(dot(n, v), 0.0), 5.0);",
+      "  vec3 skyc = mix(uSkyColor, uSkyColor * vec3(0.38, 0.56, 0.82), pow(r.y, 0.55));",
+      "  vec3 water = mix(uDeep, uShallow, smoothstep(0.28, 0.82, h) * 0.78 + 0.14 * max(dot(n, uSunDir), 0.0));",
+      "  vec3 c = mix(water, skyc, fres * 0.82) + uSunColor * pow(max(dot(r, uSunDir), 0.0), 260.0) * 3.8;",
+      "  float fm = smoothstep(0.78 - uFoamAmt * 0.42, 0.98 - uFoamAmt * 0.25, h + 0.2 * (noise(vec3(q * 1.4, uTime * 0.25)) - 0.5));",
+      "  c = mix(c, vec3(0.93, 0.98, 1.0), fm * 0.82 * flatten);",
+      "  c = mix(c, uSkyColor, 1.0 - exp(-far * far * 0.000095));",
+      "  c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);",
+      "  c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));",
+      "  gl_FragColor = vec4(c, 1.0);",
+      "}"
+    ].join("\n")
+  });
+  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+  beachWorld.add(waterMesh);
+
+  // ------------------------------------------------------------------
+  // 6. Procedural Canvas Textures for Cottage (Light & Crisp)
+  // ------------------------------------------------------------------
+  function makePlasterTexture() {
+    const c = document.createElement("canvas");
+    c.width = 128; c.height = 128;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#efe0c4";
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = "rgba(196,168,128,0.18)";
+    for (let i = 0; i < 40; i++) {
+      ctx.fillRect(Math.random() * 128, Math.random() * 128, 12 + Math.random() * 18, 4 + Math.random() * 6);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makeRoofTexture() {
+    const c = document.createElement("canvas");
+    c.width = 128; c.height = 128;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#5c3b28";
+    ctx.fillRect(0, 0, 128, 128);
+    for (let y = 0; y < 128; y += 16) {
+      ctx.fillStyle = y % 32 === 0 ? "#69442e" : "#513322";
+      ctx.fillRect(0, y, 128, 14);
+      ctx.fillStyle = "#3c2417";
+      ctx.fillRect(0, y + 14, 128, 2);
+      for (let x = (y % 32 === 0 ? 0 : 16); x < 128; x += 32) {
+        ctx.fillRect(x, y, 2, 16);
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 2);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  // Shared stylized painterly textures (lightweight 64-128px CanvasTextures for Helio G88)
+  const _maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 2);
+  function makeStoneTexture() {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 256;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#8f8578";
+    ctx.fillRect(0, 0, 256, 256);
+    const rows = 8, rh = 32, bw = 64;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * 32;
+      for (let x = -32; x < 256; x += bw) {
+        const shade = 178 + Math.floor(Math.random() * 34);
+        const warm = Math.floor(Math.random() * 14);
+        ctx.fillStyle = `rgb(${shade + warm}, ${shade + 2}, ${shade - 18})`;
+        ctx.fillRect(x + off + 2, r * rh + 2, bw - 4, rh - 4);
+        // Top highlight bevel
+        ctx.fillStyle = "rgba(255,250,238,0.28)";
+        ctx.fillRect(x + off + 2, r * rh + 2, bw - 4, 4);
+        // Bottom shadow bevel
+        ctx.fillStyle = "rgba(55,48,40,0.26)";
+        ctx.fillRect(x + off + 2, (r + 1) * rh - 5, bw - 4, 3);
+        // Subtle grain speckles
+        for (let s = 0; s < 5; s++) {
+          ctx.fillStyle = s % 2 ? "rgba(60,52,44,0.12)" : "rgba(255,255,255,0.10)";
+          ctx.fillRect(x + off + 4 + Math.random() * (bw - 10), r * rh + 5 + Math.random() * (rh - 10), 4, 3);
+        }
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(2, 2);
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  // Crisp 256x256 anime plaster/stucco texture for house walls
+  function makeStuccoTexture() {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 256;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#efe7dc";
+    ctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 420; i++) {
+      const a = 0.04 + Math.random() * 0.06;
+      ctx.fillStyle = (i % 2 === 0) ? `rgba(120,104,88,${a})` : `rgba(255,252,246,${a + 0.04})`;
+      ctx.fillRect(Math.random() * 256, Math.random() * 256, 6 + Math.random() * 14, 3 + Math.random() * 6);
+    }
+    // Subtle vertical rain-weathering gradient at bottom
+    const g = ctx.createLinearGradient(0, 0, 0, 256);
+    g.addColorStop(0, "rgba(255,255,255,0.06)");
+    g.addColorStop(0.75, "rgba(0,0,0,0.0)");
+    g.addColorStop(1, "rgba(75,65,55,0.16)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(2, 2);
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  // Crisp 256x256 skyscraper glass facade + glowing emissive window map for Neon Skyline
+  function makeCyberFacadeTextures() {
+    const cDiff = document.createElement("canvas");
+    const cEm = document.createElement("canvas");
+    cDiff.width = cEm.width = 256;
+    cDiff.height = cEm.height = 256;
+    const d = cDiff.getContext("2d");
+    const e = cEm.getContext("2d");
+    d.fillStyle = "#1a243d";
+    d.fillRect(0, 0, 256, 256);
+    e.fillStyle = "#000000";
+    e.fillRect(0, 0, 256, 256);
+    // Subtle horizontal architectural mullions
+    for (let y = 0; y < 256; y += 16) {
+      d.fillStyle = "#263454";
+      d.fillRect(0, y, 256, 2);
+    }
+    for (let x = 0; x < 256; x += 32) {
+      d.fillStyle = "#243252";
+      d.fillRect(x, 0, 2, 256);
+    }
+    const winPalette = ["#7dd3fc", "#38bdf8", "#fde68a", "#e0f2fe", "#c084fc", "#f0abfc"];
+    for (let row = 0; row < 16; row++) {
+      for (let col = 0; col < 16; col++) {
+        const wx = col * 16 + 3, wy = row * 16 + 4;
+        const lit = Math.random();
+        if (lit > 0.42) {
+          const colHex = winPalette[(row * 7 + col * 3 + (lit > 0.85 ? 2 : 0)) % winPalette.length];
+          d.fillStyle = colHex;
+          d.fillRect(wx, wy, 10, 8);
+          e.fillStyle = colHex;
+          e.fillRect(wx, wy, 10, 8);
+        } else {
+          d.fillStyle = "#0f172a";
+          d.fillRect(wx, wy, 10, 8);
+        }
+      }
+    }
+    const tDiff = new THREE.CanvasTexture(cDiff);
+    const tEm = new THREE.CanvasTexture(cEm);
+    tDiff.wrapS = tDiff.wrapT = THREE.RepeatWrapping;
+    tEm.wrapS = tEm.wrapT = THREE.RepeatWrapping;
+    tDiff.repeat.set(3, 5);
+    tEm.repeat.set(3, 5);
+    tDiff.anisotropy = tEm.anisotropy = _maxAniso;
+    tDiff.encoding = tEm.encoding = THREE.sRGBEncoding;
+    return { map: tDiff, emissiveMap: tEm };
+  }
+  const sharedStuccoTex = makeStuccoTexture();
+  const sharedCyberTex = makeCyberFacadeTextures();
+  function makeTerracottaTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#9c4d35";
+    ctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 8) {
+      ctx.fillStyle = y % 16 === 0 ? "#b05a3e" : "#8a412c";
+      ctx.fillRect(0, y, 64, 7);
+      ctx.fillStyle = "#662d1e";
+      ctx.fillRect(0, y + 7, 64, 1);
+      for (let x = (y % 16 === 0 ? 0 : 8); x < 64; x += 16) ctx.fillRect(x, y, 1, 8);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(3, 2);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makeBarkTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#754d32";
+    ctx.fillRect(0, 0, 64, 64);
+    for (let x = 0; x < 64; x += 6) {
+      ctx.fillStyle = x % 12 === 0 ? "#5e3c26" : "#85583a";
+      ctx.fillRect(x, 0, 2 + (x % 3), 64);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makeFoliageTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#68bd44";
+    ctx.fillRect(0, 0, 64, 64);
+    for (let i = 0; i < 48; i++) {
+      ctx.fillStyle = i % 3 === 0 ? "rgba(170,235,105,0.45)" : "rgba(55,115,38,0.38)";
+      ctx.beginPath();
+      ctx.arc(Math.random() * 64, Math.random() * 64, 4 + Math.random() * 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function makeSailTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 128;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fbf0dc";
+    ctx.fillRect(0, 0, 64, 128);
+    ctx.strokeStyle = "#8a5a3a";
+    ctx.lineWidth = 3;
+    for (let y = 16; y < 128; y += 22) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(64, y); ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(160,130,90,0.22)";
+    ctx.lineWidth = 1;
+    for (let x = 8; x < 64; x += 8) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 128); ctx.stroke();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const sharedStoneTex = makeStoneTexture();
+  const sharedTerracottaTex = makeTerracottaTexture();
+  const sharedBarkTex = makeBarkTexture();
+  const sharedFoliageTex = makeFoliageTexture();
+  const sharedSailTex = makeSailTexture();
+
+  // Declare collision arrays early so trees, rocks, cottage, and landmarks all register cleanly!
+  const circleColliders = [];
+  const fenceBoxes = [];
+  let pierBounds = null;
+
+  // ------------------------------------------------------------------
+  // 7. Cozy Coastal Wooden Cottage (matching reference left side)
+  // ------------------------------------------------------------------
+  const windowMats = [];
+  function createCottage(x, z, rotY) {
+    const g = new THREE.Group();
+    const baseY = getTerrainHeight(x, z);
+    g.position.set(x, baseY - 0.15, z);
+    g.rotation.y = rotY;
+
+    const wallMat = new THREE.MeshLambertMaterial({ map: makePlasterTexture() });
+    const timberMat = new THREE.MeshLambertMaterial({ color: 0x4d3222 });
+    const roofMat = new THREE.MeshLambertMaterial({ map: makeRoofTexture() });
+    const stoneMat = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
+    const shutterMat = new THREE.MeshLambertMaterial({ color: 0x4a5e78 });
+    const winMat = new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow });
+    windowMats.push(winMat);
+
+    // Stone foundation
+    const base = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.75, 5.8), stoneMat);
+    base.position.y = 0.375;
+    base.castShadow = true; base.receiveShadow = true;
+    g.add(base);
+
+    // Main plaster body
+    const body = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.6, 5.4), wallMat);
+    body.position.y = 2.4;
+    body.castShadow = true; body.receiveShadow = true;
+    g.add(body);
+
+    // Pitched triangular gables
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-2.7, 0);
+    gableShape.lineTo(2.7, 0);
+    gableShape.lineTo(0, 2.55);
+    gableShape.closePath();
+    const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 7.2, bevelEnabled: false });
+    gableGeo.rotateY(Math.PI / 2);
+    gableGeo.translate(-3.6, 4.2, 0);
+    const gables = new THREE.Mesh(gableGeo, wallMat);
+    gables.castShadow = true;
+    g.add(gables);
+
+    // Overhanging wooden roof planes
+    const roofGeo = new THREE.BoxGeometry(8.5, 0.28, 3.9);
+    const roofL = new THREE.Mesh(roofGeo, roofMat);
+    roofL.position.set(0, 5.38, -1.55);
+    roofL.rotation.x = -0.75;
+    roofL.castShadow = true;
+    g.add(roofL);
+
+    const roofR = new THREE.Mesh(roofGeo, roofMat);
+    roofR.position.set(0, 5.38, 1.55);
+    roofR.rotation.x = 0.75;
+    roofR.castShadow = true;
+    g.add(roofR);
+
+    // Ridge beam
+    const ridge = new THREE.Mesh(new THREE.BoxGeometry(8.65, 0.3, 0.34), timberMat);
+    ridge.position.set(0, 6.72, 0);
+    g.add(ridge);
+
+    // Corner timber posts
+    const postGeo = new THREE.BoxGeometry(0.28, 3.8, 0.28);
+    [[-3.62, -2.72], [3.62, -2.72], [-3.62, 2.72], [3.62, 2.72]].forEach(([px, pz]) => {
+      const p = new THREE.Mesh(postGeo, timberMat);
+      p.position.set(px, 2.4, pz);
+      g.add(p);
+    });
+    // Horizontal cross-beam on sea-facing wall
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.22, 5.5), timberMat);
+    beam.position.set(3.64, 4.1, 0);
+    g.add(beam);
+    const beamF = new THREE.Mesh(new THREE.BoxGeometry(7.35, 0.22, 0.2), timberMat);
+    beamF.position.set(0, 4.1, 2.74);
+    g.add(beamF);
+
+    // Arched Wooden Door facing the sea (+X)
+    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.22, 2.35, 1.55), timberMat);
+    doorFrame.position.set(3.62, 1.85, 1.0);
+    g.add(doorFrame);
+    const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.26, 2.15, 1.28), new THREE.MeshLambertMaterial({ color: 0x73492c }));
+    doorPanel.position.set(3.62, 1.78, 1.0);
+    g.add(doorPanel);
+    const doorArch = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 0.26, 12, 1, false, 0, Math.PI), new THREE.MeshLambertMaterial({ color: 0x73492c }));
+    doorArch.rotation.z = Math.PI / 2;
+    doorArch.position.set(3.62, 2.85, 1.0);
+    g.add(doorArch);
+    // Door metal handle
+    const handle = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshLambertMaterial({ color: 0x3b3532 }));
+    handle.position.set(3.78, 1.75, 0.56);
+    g.add(handle);
+
+    // Glowing Arched Window on sea-facing wall
+    const winGroup = new THREE.Group();
+    winGroup.position.set(3.64, 2.45, -1.25);
+    const winGlass = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.45, 1.35), winMat);
+    winGroup.add(winGlass);
+    const winArch = new THREE.Mesh(new THREE.CylinderGeometry(0.675, 0.675, 0.16, 12, 1, false, 0, Math.PI), winMat);
+    winArch.rotation.z = Math.PI / 2;
+    winArch.position.y = 0.72;
+    winGroup.add(winArch);
+    // Mullions
+    const mullV = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.85, 0.1), timberMat);
+    mullV.position.y = 0.15;
+    winGroup.add(mullV);
+    const mullH = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 1.42), timberMat);
+    winGroup.add(mullH);
+    // Shutters
+    const sL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.45, 0.42), shutterMat);
+    sL.position.set(0.08, 0, -0.92);
+    winGroup.add(sL);
+    const sR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.45, 0.42), shutterMat);
+    sR.position.set(0.08, 0, 0.92);
+    winGroup.add(sR);
+    g.add(winGroup);
+
+    // Second window on side (+Z) wall
+    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.25, 0.16), winMat);
+    sideWin.position.set(0.2, 2.55, 2.74);
+    g.add(sideWin);
+    const sideMullV = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.32, 0.2), timberMat);
+    sideMullV.position.set(0.2, 2.55, 2.74);
+    g.add(sideMullV);
+    const sideMullH = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.1, 0.2), timberMat);
+    sideMullH.position.set(0.2, 2.55, 2.74);
+    g.add(sideMullH);
+
+    // Small wooden porch step
+    const step = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.35, 2.0), timberMat);
+    step.position.set(4.15, 0.35, 1.0);
+    step.receiveShadow = true;
+    g.add(step);
+
+    // Chimney
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.4, 0.95), stoneMat);
+    chimney.position.set(-2.2, 6.1, -1.2);
+    chimney.castShadow = true;
+    g.add(chimney);
+
+    // Warm porch lantern
+    const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.36, 0.28), winMat);
+    lantern.position.set(3.92, 2.4, 2.0);
+    g.add(lantern);
+
+    // Cozy shrubs around the base
+    const bushMat = new THREE.MeshLambertMaterial({ map: sharedFoliageTex, color: 0x62bd4c });
+    [[-3.2, 3.0, 0.65], [-2.1, 3.2, 0.52], [4.0, -2.1, 0.6], [4.1, -1.1, 0.48]].forEach(([bx, bz, br]) => {
+      const b = new THREE.Mesh(new THREE.DodecahedronGeometry(br, 0), bushMat);
+      b.position.set(bx, br * 0.65, bz);
+      b.castShadow = true;
+      g.add(b);
+    });
+
+    beachWorld.add(g);
+    return { x: x, z: z, radius: 5.2 };
+  }
+  const cottage = createCottage(-10.2, 0.5, 0.12);
+
+  // ------------------------------------------------------------------
+  // 8. Instanced Stylized Trees, Rocks & Swaying Grass (GTA-SA Lightweight)
+  // ------------------------------------------------------------------
+  function buildTreesAndRocks() {
+    const treePositions = [
+      [-12.5, -11.5, 1.1], [-16.2, -16.0, 1.35], [-10.0, -20.5, 0.95],
+      [-18.8, -6.5, 1.15], [-20.5, -24.0, 1.4], [-14.2, -28.0, 1.1],
+      [-17.5, 11.5, 1.15], [-13.8, 17.5, 1.05], [-22.0, 7.0, 1.3],
+      [-23.5, 18.0, 1.25], [-11.5, -34.0, 1.25], [-18.5, -38.0, 1.45]
+    ];
+    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 2.8, 6);
+    const trunkMat = new THREE.MeshLambertMaterial({ map: sharedBarkTex });
+    const leafGeo = new THREE.DodecahedronGeometry(1.65, 1);
+    const leafMat = new THREE.MeshLambertMaterial({ map: sharedFoliageTex, color: 0xffffff });
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
+    trunks.castShadow = true;
+    const leaves = new THREE.InstancedMesh(leafGeo, leafMat, treePositions.length * 3);
+    leaves.castShadow = true;
+
+    const dummy = new THREE.Object3D();
+    let lIdx = 0;
+    const leafPalette = [new THREE.Color(0x5eb842), new THREE.Color(0x78cf50), new THREE.Color(0x88dc58)];
+
+    treePositions.forEach(([tx, tz, sc], i) => {
+      const ty = getTerrainHeight(tx, tz);
+      dummy.position.set(tx, ty + 1.3 * sc, tz);
+      dummy.rotation.set(0, i * 1.1, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      circleColliders.push({ x: tx, z: tz, r: 0.58 * sc });
+
+      // 3 puffy canopy spheres per tree
+      [[0, 3.1, 0, 1.05], [0.95, 2.55, 0.55, 0.72], [-0.85, 2.65, -0.45, 0.76]].forEach(([ox, oy, oz, ls], k) => {
+        dummy.position.set(tx + ox * sc, ty + oy * sc, tz + oz * sc);
+        dummy.scale.set(sc * ls, sc * ls * 0.88, sc * ls);
+        dummy.rotation.set(k * 0.4, i * 0.7, 0);
+        dummy.updateMatrix();
+        leaves.setMatrixAt(lIdx, dummy.matrix);
+        leaves.setColorAt(lIdx, leafPalette[k]);
+        lIdx++;
+      });
+    });
+    beachWorld.add(trunks);
+    beachWorld.add(leaves);
+
+    // Coastal rocks
+    const rockPos = [
+      [-1.5, -18, 0.7], [-2.2, -19.2, 0.45], [-0.8, 16, 0.6],
+      [-14.5, -5.0, 0.55], [-6.5, 22, 0.8]
+    ];
+    const rockGeo = new THREE.DodecahedronGeometry(0.9, 0);
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x9aa0a3 });
+    const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPos.length);
+    rockPos.forEach(([rx, rz, rs], i) => {
+      dummy.position.set(rx, getTerrainHeight(rx, rz) + rs * 0.25, rz);
+      dummy.rotation.set(i * 0.5, i * 1.2, 0.1);
+      dummy.scale.set(rs * 1.2, rs * 0.7, rs);
+      dummy.updateMatrix();
+      rocks.setMatrixAt(i, dummy.matrix);
+      circleColliders.push({ x: rx, z: rz, r: rs * 0.95 });
+    });
+    beachWorld.add(rocks);
+  }
+  buildTreesAndRocks();
+
+  // Wood texture helper for pier, fence & props
+  function makeWoodTexture() {
+    const c = document.createElement("canvas");
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#8c613d";
+    ctx.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 8) {
+      ctx.fillStyle = y % 16 === 0 ? "#9c6d45" : "#7c5434";
+      ctx.fillRect(0, y, 64, 7);
+      ctx.fillStyle = "#5c3c24";
+      ctx.fillRect(0, y + 7, 64, 1);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+  const sharedWoodTex = makeWoodTexture();
+  const sharedWoodMat = new THREE.MeshLambertMaterial({ map: sharedWoodTex });
+  const darkWoodMat = new THREE.MeshLambertMaterial({ color: 0x523724 });
+
+  // (collision arrays initialized above)
+
+  // Cozy Wooden Pier jutting into turquoise water (walkable solid deck!)
+  (function buildPier() {
+    const pier = new THREE.Group();
+    const pz = -5.5;
+    const startPx = shorelineX(pz) - 0.8;
+    pier.position.set(startPx, 0.55, pz);
+    pierBounds = { xMin: startPx - 0.25, xMax: startPx + 8.5, zMin: pz - 1.15, zMax: pz + 1.15, yTop: 0.64 };
+    circleColliders.push({ x: startPx + 8.1, z: pz - 0.95, r: 0.28 }); // end lantern post
+    // Deck planks
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.18, 2.2), sharedWoodMat);
+    deck.position.set(4.25, 0, 0);
+    deck.castShadow = true; deck.receiveShadow = true;
+    pier.add(deck);
+    // Support posts
+    const postGeo = new THREE.CylinderGeometry(0.14, 0.16, 2.6, 6);
+    [0.5, 3.0, 5.5, 8.1].forEach((px) => {
+      [-0.95, 0.95].forEach((oz) => {
+        const post = new THREE.Mesh(postGeo, darkWoodMat);
+        post.position.set(px, -0.65, oz);
+        post.castShadow = true;
+        pier.add(post);
+      });
+    });
+    // End lantern post on pier
+    const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.2, 6), darkWoodMat);
+    lampPost.position.set(8.1, 1.1, -0.95);
+    pier.add(lampPost);
+    const lampGlow = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.32), new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow }));
+    lampGlow.position.set(8.1, 2.22, -0.95);
+    windowMats.push(lampGlow.material);
+    pier.add(lampGlow);
+    // Simple moored wooden rowboat next to pier
+    const boat = new THREE.Group();
+    boat.position.set(6.4, -0.45, 2.35);
+    boat.rotation.y = 0.28;
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.42, 1.1), sharedWoodMat);
+    hull.castShadow = true;
+    boat.add(hull);
+    const inner = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.32, 0.82), darkWoodMat);
+    inner.position.y = 0.09;
+    boat.add(inner);
+    pier.add(boat);
+    beachWorld.add(pier);
+  })();
+
+  // Coastal wooden fence curving along the dirt path near the cottage
+  (function buildFence() {
+    const fPostGeo = new THREE.BoxGeometry(0.14, 0.95, 0.14);
+    const fRailGeo = new THREE.BoxGeometry(0.08, 0.09, 2.15);
+    const pts = [];
+    for (let z = -14; z <= 12; z += 2.2) {
+      if (z > -2.5 && z < 4.5) continue; // opening to cottage & beach
+      const x = pathCenterX(z) - 2.35;
+      pts.push([x, z]);
+      fenceBoxes.push({ xMin: x - 0.32, xMax: x + 0.32, zMin: z - 0.22, zMax: z + 2.22 });
+    }
+    const posts = new THREE.InstancedMesh(fPostGeo, darkWoodMat, pts.length);
+    const rails = new THREE.InstancedMesh(fRailGeo, sharedWoodMat, pts.length * 2);
+    const dummy = new THREE.Object3D();
+    let rIdx = 0;
+    pts.forEach(([fx, fz], i) => {
+      const fy = getTerrainHeight(fx, fz);
+      dummy.position.set(fx, fy + 0.45, fz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(i, dummy.matrix);
+
+      [0.32, 0.68].forEach((ry) => {
+        dummy.position.set(fx, fy + ry, fz + 1.0);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        rails.setMatrixAt(rIdx++, dummy.matrix);
+      });
+    });
+    rails.count = rIdx;
+    posts.castShadow = true;
+    beachWorld.add(posts);
+    beachWorld.add(rails);
+  })();
+
+  // Cozy Beach Umbrella & Wooden Crate near cottage
+  (function buildBeachProps() {
+    const umb = new THREE.Group();
+    const ux = shorelineX(6.8) - 2.5, uz = 6.8;
+    umb.position.set(ux, getTerrainHeight(ux, uz), uz);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.3, 6), sharedWoodMat);
+    pole.position.y = 1.15;
+    pole.rotation.z = 0.08;
+    umb.add(pole);
+    const canopy = new THREE.Mesh(
+      new THREE.ConeGeometry(1.45, 0.6, 8),
+      new THREE.MeshLambertMaterial({ color: 0xe86452 })
+    );
+    canopy.position.set(-0.08, 2.25, 0);
+    canopy.rotation.z = 0.08;
+    canopy.castShadow = true;
+    umb.add(canopy);
+    const stripe = new THREE.Mesh(
+      new THREE.ConeGeometry(1.47, 0.61, 4),
+      new THREE.MeshLambertMaterial({ color: 0xfff8eb })
+    );
+    stripe.position.set(-0.08, 2.255, 0);
+    stripe.rotation.set(0, Math.PI / 4, 0.08);
+    umb.add(stripe);
+    beachWorld.add(umb);
+
+    // Barrel & crate by cottage porch
+    const bx = cottage.x + 4.4, bz = cottage.z + 2.6;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.28, 0.72, 10), sharedWoodMat);
+    barrel.position.set(bx, getTerrainHeight(bx, bz) + 0.36, bz);
+    barrel.castShadow = true;
+    beachWorld.add(barrel);
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), darkWoodMat);
+    crate.position.set(bx - 0.15, getTerrainHeight(bx - 0.15, bz + 0.85) + 0.28, bz + 0.85);
+    crate.rotation.y = 0.35;
+    crate.castShadow = true;
+    beachWorld.add(crate);
+    circleColliders.push({ x: bx, z: bz, r: 0.58 }); // barrel
+    circleColliders.push({ x: bx - 0.15, z: bz + 0.85, r: 0.62 }); // crate
+    circleColliders.push({ x: ux, z: uz, r: 0.32 }); // umbrella pole
+  })();
+
+  // Instanced colorful anime wildflowers
+  (function buildFlowers() {
+    const fCount = 140;
+    const fGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const fMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const flowers = new THREE.InstancedMesh(fGeo, fMat, fCount);
+    const fCols = [new THREE.Color(0xfff07c), new THREE.Color(0xffb5c8), new THREE.Color(0xffffff), new THREE.Color(0xa6e1ff)];
+    const dummy = new THREE.Object3D();
+    let placed = 0;
+    for (let i = 0; i < 400 && placed < fCount; i++) {
+      const z = (Math.random() - 0.5) * 60;
+      const x = shorelineX(z) - 4.2 - Math.random() * 18;
+      if (Math.abs(x - pathCenterX(z)) < 1.9) continue;
+      if (Math.abs(x - cottage.x) < 4.8 && Math.abs(z - cottage.z) < 4.0) continue;
+      dummy.position.set(x, getTerrainHeight(x, z) + 0.22, z);
+      dummy.scale.setScalar(0.75 + Math.random() * 0.7);
+      dummy.rotation.set(0, Math.random() * 3, 0);
+      dummy.updateMatrix();
+      flowers.setMatrixAt(placed, dummy.matrix);
+      flowers.setColorAt(placed, fCols[placed % fCols.length]);
+      placed++;
+    }
+    flowers.count = placed;
+    beachWorld.add(flowers);
+  })();
+
+  // Distant Stylized Coastal Hills / Cliffs (horizon framing like open-world RPG)
+  (function buildDistantPeaks() {
+    const mMat = new THREE.MeshLambertMaterial({ color: 0x6ea68a });
+    const peaks = [
+      [-48, -68, 22, 19], [-18, -76, 18, 15], [14, -84, 24, 12],
+      [-55, 58, 24, 16], [-32, -45, 16, 11], [62, -60, 20, 10]
+    ];
+    peaks.forEach(([px, pz, r, h]) => {
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), mMat);
+      peak.position.set(px, h * 0.42 - 1.5, pz);
+      peak.rotation.y = px * 0.1;
+      beachWorld.add(peak);
+    });
+  })();
+
+  // ------------------------------------------------------------------
+  // Map Expansion: Windmill, Shrine Archway, Lantern Path, Island & Chest!
+  const shrinePos = { x: -8.2, z: -18.5 };
+  // ------------------------------------------------------------------
+  const windmillPos = { x: -21.5, z: -20.5 };
+  let windmillBlades = null;
+  (function buildWindmill() {
+    const wm = new THREE.Group();
+    const wy = getTerrainHeight(windmillPos.x, windmillPos.z);
+    wm.position.set(windmillPos.x, wy - 0.2, windmillPos.z);
+    wm.rotation.y = 0.45;
+    const stoneM = new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0xf2ebde });
+    const roofM = new THREE.MeshLambertMaterial({ map: sharedTerracottaTex });
+    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 2.75, 8.2, 8), stoneM);
+    tower.position.y = 4.1;
+    tower.castShadow = true; tower.receiveShadow = true;
+    wm.add(tower);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.55, 2.8, 8), roofM);
+    roof.position.y = 9.5;
+    roof.castShadow = true;
+    wm.add(roof);
+    const wWin = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.35, 0.2), new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow }));
+    wWin.position.set(0, 6.2, 2.05);
+    windowMats.push(wWin.material);
+    wm.add(wWin);
+
+    windmillBlades = new THREE.Group();
+    windmillBlades.position.set(0, 7.6, 2.15);
+    const sailMat = new THREE.MeshLambertMaterial({ map: sharedSailTex, side: THREE.DoubleSide });
+    for (let i = 0; i < 4; i++) {
+      const arm = new THREE.Group();
+      arm.rotation.z = (i * Math.PI) / 2;
+      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 4.9, 0.14), darkWoodMat);
+      spar.position.y = 2.45;
+      arm.add(spar);
+      const sail = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 3.85), sailMat);
+      sail.position.set(0.58, 2.8, 0.06);
+      arm.add(sail);
+      windmillBlades.add(arm);
+    }
+    wm.add(windmillBlades);
+    beachWorld.add(wm);
+    circleColliders.push({ x: windmillPos.x, z: windmillPos.z, r: 3.1 });
+  })();
+
+  // Cozy Stone Shrine Archway framing the Crystal Shrine
+  (function buildShrineArch() {
+    const arch = new THREE.Group();
+    arch.position.set(shrinePos.x, getTerrainHeight(shrinePos.x, shrinePos.z), shrinePos.z + 2.8);
+    const archStone = new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0xe8e2d5 });
+    const accent = new THREE.MeshLambertMaterial({ color: 0x628094 });
+    [-2.0, 2.0].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 4.2, 7), archStone);
+      p.position.set(px, 2.1, 0);
+      p.castShadow = true;
+      arch.add(p);
+      circleColliders.push({ x: shrinePos.x + px, z: shrinePos.z + 2.8, r: 0.55 });
+    });
+    const top1 = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.42, 0.65), archStone);
+    top1.position.set(0, 4.1, 0);
+    top1.castShadow = true;
+    arch.add(top1);
+    const top2 = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.28, 0.85), accent);
+    top2.position.set(0, 4.5, 0);
+    arch.add(top2);
+    beachWorld.add(arch);
+  })();
+
+  // Warm Path Lantern Posts leading from Cottage -> Pier -> Shrine
+  (function buildPathLanterns() {
+    const lCoords = [
+      [pathCenterX(6.0) + 1.8, 6.0],
+      [pathCenterX(-1.5) + 1.8, -1.5],
+      [pathCenterX(-9.0) + 1.8, -9.0],
+      [pathCenterX(-15.5) + 1.8, -15.5],
+      [shorelineX(-5.5) - 2.2, -5.5]
+    ];
+    lCoords.forEach(([lx, lz]) => {
+      const ly = getTerrainHeight(lx, lz);
+      const lg = new THREE.Group();
+      lg.position.set(lx, ly, lz);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.5, 6), darkWoodMat);
+      post.position.y = 1.25;
+      post.castShadow = true;
+      lg.add(post);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.08, 0.08), darkWoodMat);
+      arm.position.set(0.22, 2.4, 0);
+      lg.add(arm);
+      const bulbMat = new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow });
+      windowMats.push(bulbMat);
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.26), bulbMat);
+      bulb.position.set(0.45, 2.2, 0);
+      lg.add(bulb);
+      beachWorld.add(lg);
+      circleColliders.push({ x: lx, z: lz, r: 0.32 });
+    });
+  })();
+
+  // Wooden Crossroads Signpost near the cottage
+  (function buildSignpost() {
+    const sx = pathCenterX(1.5) - 2.2, sz = 1.5;
+    const sg = new THREE.Group();
+    sg.position.set(sx, getTerrainHeight(sx, sz), sz);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 1.85, 6), darkWoodMat);
+    pole.position.y = 0.92;
+    pole.castShadow = true;
+    sg.add(pole);
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.24, 0.08), sharedWoodMat);
+    b1.position.set(0.32, 1.55, 0); b1.rotation.y = 0.25;
+    sg.add(b1);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.22, 0.08), sharedWoodMat);
+    b2.position.set(-0.26, 1.26, 0.05); b2.rotation.y = -0.35;
+    sg.add(b2);
+    beachWorld.add(sg);
+    circleColliders.push({ x: sx, z: sz, r: 0.3 });
+  })();
+
+  // Small Tropical Sandbar Island out in the ocean (visual horizon interest!)
+  const islandPos = { x: 24.5, z: -26.0 };
+  (function buildOceanIsland() {
+    const isl = new THREE.Group();
+    isl.position.set(islandPos.x, -0.35, islandPos.z);
+    const mound = new THREE.Mesh(
+      new THREE.CylinderGeometry(4.2, 7.6, 1.65, 10),
+      new THREE.MeshLambertMaterial({ color: 0xe6c788 })
+    );
+    mound.position.y = 0.45;
+    isl.add(mound);
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.2, 4.1, 0.45, 9),
+      new THREE.MeshLambertMaterial({ color: 0x56ad3e })
+    );
+    cap.position.y = 1.35;
+    isl.add(cap);
+    // Two cute island trees
+    [[-1.2, -0.5, 1.15], [1.4, 0.9, 0.85]].forEach(([tx, tz, sc]) => {
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 2.4, 6), new THREE.MeshLambertMaterial({ color: 0x7a5134 }));
+      tr.position.set(tx, 1.5 + 1.1 * sc, tz);
+      isl.add(tr);
+      const lf = new THREE.Mesh(new THREE.DodecahedronGeometry(1.4 * sc, 1), new THREE.MeshLambertMaterial({ color: 0x6ac449 }));
+      lf.position.set(tx, 1.5 + 2.6 * sc, tz);
+      isl.add(lf);
+    });
+    beachWorld.add(isl);
+  })();
+
+  // Interactive Golden Treasure Chest near the Shrine!
+  const chestPos = { x: -4.2, z: -15.8 };
+  const chestGroup = new THREE.Group();
+  let chestOpened = false;
+  (function buildChest() {
+    chestGroup.position.set(chestPos.x, getTerrainHeight(chestPos.x, chestPos.z), chestPos.z);
+    chestGroup.rotation.y = 0.55;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.55, 0.62), new THREE.MeshLambertMaterial({ color: 0x8f4e2a }));
+    body.position.y = 0.275;
+    body.castShadow = true;
+    chestGroup.add(body);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.14, 0.65), new THREE.MeshLambertMaterial({ color: 0xf4c430 }));
+    band.position.y = 0.36;
+    chestGroup.add(band);
+    const lock = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.12), new THREE.MeshLambertMaterial({ color: 0xffe066 }));
+    lock.position.set(0, 0.38, 0.32);
+    chestGroup.add(lock);
+    beachWorld.add(chestGroup);
+    circleColliders.push({ x: chestPos.x, z: chestPos.z, r: 0.85 });
+  })();
+
+  // ------------------------------------------------------------------
+  // Map Polish Pass 2: Stepping Stones, Campfire, Sakura Hill & Shells!
+  // ------------------------------------------------------------------
+  // 1. Stone stepping-stone trail curving up to Crystal Shrine & Windmill
+  (function buildSteppingStones() {
+    const stoneGeo = new THREE.CylinderGeometry(0.62, 0.72, 0.14, 7);
+    const stoneMatS = new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0xe6dfd1 });
+    const stones = [];
+    // Road -> Shrine
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      const x = -5.2 + (shrinePos.x + 5.2) * t + Math.sin(t * Math.PI) * 0.8;
+      const z = -11.5 + (shrinePos.z + 3.8 + 11.5) * t;
+      stones.push([x, z, 0.9 + (i % 2) * 0.18]);
+    }
+    // Shrine -> Windmill
+    for (let i = 1; i <= 7; i++) {
+      const t = i / 7;
+      const x = shrinePos.x + (windmillPos.x + 3.5 - shrinePos.x) * t;
+      const z = shrinePos.z + (windmillPos.z + 1.5 - shrinePos.z) * t + Math.sin(t * 4) * 0.5;
+      stones.push([x, z, 0.85 + (i % 3) * 0.12]);
+    }
+    const inst = new THREE.InstancedMesh(stoneGeo, stoneMatS, stones.length);
+    const dummy = new THREE.Object3D();
+    stones.forEach(([sx, sz, sc], i) => {
+      dummy.position.set(sx, getTerrainHeight(sx, sz) + 0.02, sz);
+      dummy.rotation.set(0, i * 0.9, 0);
+      dummy.scale.set(sc, 1, sc * 0.85);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    });
+    inst.receiveShadow = true;
+    beachWorld.add(inst);
+  })();
+
+  // 2. Cozy Beachside Campfire with Firewood, Benches & Animated Flame!
+  const campPos = { x: shorelineX(10.5) - 4.8, z: 10.5 };
+  let campFlameA = null, campFlameB = null, campLight = null;
+  (function buildCampfire() {
+    const cg = new THREE.Group();
+    const cy = getTerrainHeight(campPos.x, campPos.z);
+    cg.position.set(campPos.x, cy, campPos.z);
+    const cStone = new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0x999288 });
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), cStone);
+      rk.position.set(Math.cos(ang) * 0.58, 0.1, Math.sin(ang) * 0.58);
+      cg.add(rk);
+    }
+    // Crossed logs
+    for (let i = 0; i < 3; i++) {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.95, 6), darkWoodMat);
+      log.position.y = 0.16;
+      log.rotation.set(Math.PI / 2, (i * Math.PI) / 3, 0);
+      cg.add(log);
+    }
+    // Dancing stylized flame cones
+    campFlameA = new THREE.Mesh(
+      new THREE.ConeGeometry(0.28, 0.78, 6),
+      new THREE.MeshBasicMaterial({ color: 0xff8c2b, transparent: true, opacity: 0.92 })
+    );
+    campFlameA.position.y = 0.48;
+    cg.add(campFlameA);
+    campFlameB = new THREE.Mesh(
+      new THREE.ConeGeometry(0.16, 0.52, 5),
+      new THREE.MeshBasicMaterial({ color: 0xffe46b, transparent: true, opacity: 0.95 })
+    );
+    campFlameB.position.y = 0.38;
+    cg.add(campFlameB);
+    // Warm cozy campfire glow light
+    campLight = new THREE.PointLight(0xffa447, 1.35, 11);
+    campLight.position.y = 0.9;
+    cg.add(campLight);
+
+    // Two solid wooden log benches around the fire
+    [[-1.65, 0.1, 0.15], [1.65, -0.1, -0.15]].forEach(([bx, bz, ry]) => {
+      const bench = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.55, 7), sharedWoodMat);
+      bench.position.set(bx, 0.22, bz);
+      bench.rotation.set(Math.PI / 2, ry, 0);
+      bench.castShadow = true; bench.receiveShadow = true;
+      cg.add(bench);
+      circleColliders.push({ x: campPos.x + bx, z: campPos.z + bz, r: 0.72 });
+    });
+
+    beachWorld.add(cg);
+    circleColliders.push({ x: campPos.x, z: campPos.z, r: 0.85 });
+  })();
+
+  // 3. Pastel Pink Sakura Tree Cluster behind the Windmill (Anime color pop!)
+  const sakuraPos = [
+    [-25.5, -13.0, 1.15], [-28.0, -22.5, 1.35], [-17.5, -26.5, 1.1],
+    [-22.0, -29.5, 1.25], [-14.0, -32.0, 1.05]
+  ];
+  (function buildSakuraHill() {
+    const sTrunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.0, 6);
+    const sLeafGeo = new THREE.DodecahedronGeometry(1.75, 1);
+    const sLeafMat = new THREE.MeshLambertMaterial({ map: sharedFoliageTex, color: 0xffb7cf });
+    const sTrunks = new THREE.InstancedMesh(sTrunkGeo, new THREE.MeshLambertMaterial({ map: sharedBarkTex, color: 0xc29e96 }), sakuraPos.length);
+    const sLeaves = new THREE.InstancedMesh(sLeafGeo, sLeafMat, sakuraPos.length * 3);
+    const dummy = new THREE.Object3D();
+    const sPalette = [new THREE.Color(0xffa8c8), new THREE.Color(0xffc9dc), new THREE.Color(0xffe1ec)];
+    let li = 0;
+    sakuraPos.forEach(([sx, sz, sc], i) => {
+      const sy = getTerrainHeight(sx, sz);
+      dummy.position.set(sx, sy + 1.4 * sc, sz);
+      dummy.rotation.set(0, i * 1.4, 0);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      sTrunks.setMatrixAt(i, dummy.matrix);
+      circleColliders.push({ x: sx, z: sz, r: 0.6 * sc });
+      [[0, 3.2, 0, 1.05], [0.95, 2.65, 0.55, 0.75], [-0.85, 2.75, -0.4, 0.78]].forEach(([ox, oy, oz, ls], k) => {
+        dummy.position.set(sx + ox * sc, sy + oy * sc, sz + oz * sc);
+        dummy.scale.set(sc * ls, sc * ls * 0.85, sc * ls);
+        dummy.updateMatrix();
+        sLeaves.setMatrixAt(li, dummy.matrix);
+        sLeaves.setColorAt(li, sPalette[k]);
+        li++;
+      });
+    });
+    sTrunks.castShadow = true;
+    sLeaves.castShadow = true;
+    beachWorld.add(sTrunks);
+    beachWorld.add(sLeaves);
+  })();
+
+  // 4. Scattered Shoreline Seashells & Smooth Pebbles (1 draw call!)
+  (function buildShells() {
+    const cnt = 95;
+    const geo = new THREE.DodecahedronGeometry(0.11, 0);
+    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(geo, mat, cnt);
+    const pal = [new THREE.Color(0xffe6d4), new THREE.Color(0xf7c5c5), new THREE.Color(0xbec2c4), new THREE.Color(0xf5e9c6)];
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < cnt; i++) {
+      const z = (Math.random() - 0.5) * 62;
+      const x = shorelineX(z) - 0.4 - Math.random() * 2.8;
+      dummy.position.set(x, getTerrainHeight(x, z) + 0.04, z);
+      dummy.scale.set(1.1 + Math.random() * 0.9, 0.45, 0.9 + Math.random() * 0.8);
+      dummy.rotation.set(0, Math.random() * Math.PI, 0);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      inst.setColorAt(i, pal[i % pal.length]);
+    }
+    beachWorld.add(inst);
+  })();
+
+  // ------------------------------------------------------------------
+  // Map Polish Pass 3: Market Stall, Wishing Well, Vermilion Arch, Seagulls & Sakura Petals!
+  // ------------------------------------------------------------------
+  // 1. Cozy Coastal Market Stall / Fruit Bakery Booth
+  const marketPos = { x: -15.8, z: 7.2 };
+  (function buildMarketStall() {
+    const mg = new THREE.Group();
+    mg.position.set(marketPos.x, getTerrainHeight(marketPos.x, marketPos.z), marketPos.z);
+    mg.rotation.y = 0.65;
+    // Counter base
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.05, 1.35), sharedWoodMat);
+    counter.position.y = 0.525;
+    counter.castShadow = true; counter.receiveShadow = true;
+    mg.add(counter);
+    // 4 Corner posts
+    const pGeo = new THREE.CylinderGeometry(0.08, 0.09, 2.75, 6);
+    [[-1.55, -0.58], [1.55, -0.58], [-1.55, 0.58], [1.55, 0.58]].forEach(([px, pz]) => {
+      const p = new THREE.Mesh(pGeo, darkWoodMat);
+      p.position.set(px, 1.375, pz);
+      p.castShadow = true;
+      mg.add(p);
+    });
+    // Striped coral-cream awning
+    const awningMat = new THREE.MeshLambertMaterial({ color: 0xe35f52 });
+    const stripeMat = new THREE.MeshLambertMaterial({ color: 0xfff5e4 });
+    for (let i = -2; i <= 2; i++) {
+      const sl = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.1, 2.0), i % 2 === 0 ? awningMat : stripeMat);
+      sl.position.set(i * 0.72, 2.68, 0.12);
+      sl.rotation.x = 0.28;
+      sl.castShadow = true;
+      mg.add(sl);
+    }
+    // Colorful fruit baskets on the counter
+    const fCols = [0xffa938, 0xe84d4d, 0x8ad645];
+    [-0.95, 0, 0.95].forEach((bx, idx) => {
+      const bsk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.22, 8), darkWoodMat);
+      bsk.position.set(bx, 1.15, 0.1);
+      mg.add(bsk);
+      for (let k = 0; k < 3; k++) {
+        const fr = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 6), new THREE.MeshLambertMaterial({ color: fCols[idx] }));
+        fr.position.set(bx + (k - 1) * 0.12, 1.3, 0.1 + (k === 1 ? 0.08 : -0.04));
+        mg.add(fr);
+      }
+    });
+    // Warm hanging lantern
+    const lMat = new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow });
+    windowMats.push(lMat);
+    const lBox = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.26), lMat);
+    lBox.position.set(1.55, 2.25, 0.62);
+    mg.add(lBox);
+
+    beachWorld.add(mg);
+    circleColliders.push({ x: marketPos.x, z: marketPos.z, r: 2.15 });
+  })();
+
+  // 2. Interactive Stone Wishing Well (heals HP/stamina + water sparkle!)
+  const wellPos = { x: -4.8, z: 6.2 };
+  let wellUsedAt = -10;
+  (function buildWishingWell() {
+    const wg = new THREE.Group();
+    wg.position.set(wellPos.x, getTerrainHeight(wellPos.x, wellPos.z), wellPos.z);
+    const ring = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.92, 1.0, 0.95, 10),
+      new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0xddd6c8 })
+    );
+    ring.position.y = 0.475;
+    ring.castShadow = true; ring.receiveShadow = true;
+    wg.add(ring);
+    const water = new THREE.Mesh(
+      new THREE.CircleGeometry(0.76, 12),
+      new THREE.MeshBasicMaterial({ color: 0x45d0e6 })
+    );
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = 0.88;
+    wg.add(water);
+    [-0.78, 0.78].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.55, 0.14), darkWoodMat);
+      p.position.set(px, 1.55, 0);
+      p.castShadow = true;
+      wg.add(p);
+    });
+    const rL = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.12, 0.85), new THREE.MeshLambertMaterial({ map: sharedTerracottaTex }));
+    rL.position.set(0, 2.38, -0.34); rL.rotation.x = -0.58; rL.castShadow = true; wg.add(rL);
+    const rR = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.12, 0.85), new THREE.MeshLambertMaterial({ map: sharedTerracottaTex }));
+    rR.position.set(0, 2.38, 0.34); rR.rotation.x = 0.58; rR.castShadow = true; wg.add(rR);
+    beachWorld.add(wg);
+    circleColliders.push({ x: wellPos.x, z: wellPos.z, r: 1.25 });
+  })();
+
+  // 3. Vermilion Torii-style Entrance Gate leading toward Sakura Hill
+  (function buildSakuraGate() {
+    const gx = -16.8, gz = -13.2;
+    const gg = new THREE.Group();
+    gg.position.set(gx, getTerrainHeight(gx, gz), gz);
+    gg.rotation.y = 0.85;
+    const vermMat = new THREE.MeshLambertMaterial({ color: 0xd14338 });
+    [-1.65, 1.65].forEach((px) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 3.8, 7), vermMat);
+      p.position.set(px, 1.9, 0); p.castShadow = true; gg.add(p);
+    });
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.24, 0.28), vermMat);
+    b1.position.set(0, 3.45, 0); b1.castShadow = true; gg.add(b1);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.26, 0.42), new THREE.MeshLambertMaterial({ color: 0x3b3532 }));
+    b2.position.set(0, 3.78, 0); b2.castShadow = true; gg.add(b2);
+    const mid = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.16, 0.18), vermMat);
+    mid.position.set(0, 2.85, 0); gg.add(mid);
+    beachWorld.add(gg);
+  })();
+
+  // 4. Gliding White Seagulls circling over the turquoise ocean
+  const seagulls = [];
+  (function buildSeagulls() {
+    const gMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const wGeo = new THREE.BoxGeometry(0.65, 0.04, 0.22);
+    for (let i = 0; i < 6; i++) {
+      const bird = new THREE.Group();
+      const wL = new THREE.Mesh(wGeo, gMat); wL.position.x = -0.3;
+      const wR = new THREE.Mesh(wGeo, gMat); wR.position.x = 0.3;
+      bird.add(wL); bird.add(wR);
+      bird.userData = {
+        cx: 12 + (i % 3) * 8,
+        cz: -10 + (i - 2.5) * 9,
+        r: 7 + (i % 2) * 4,
+        h: 9.5 + (i % 3) * 2.2,
+        spd: 0.28 + (i % 3) * 0.08,
+        phase: i * 1.1,
+        wL: wL, wR: wR
+      };
+      beachWorld.add(bird);
+      seagulls.push(bird);
+    }
+  })();
+
+  // 5. Gently Drifting Pink Sakura Petals over Sakura Hill & Windmill
+  const petalCount = 70;
+  const petalGeo = new THREE.BufferGeometry();
+  const petalPos = new Float32Array(petalCount * 3);
+  for (let i = 0; i < petalCount; i++) {
+    petalPos[i * 3] = -28 + Math.random() * 18;
+    petalPos[i * 3 + 1] = 1.0 + Math.random() * 9.0;
+    petalPos[i * 3 + 2] = -32 + Math.random() * 20;
+  }
+  petalGeo.setAttribute("position", new THREE.BufferAttribute(petalPos, 3));
+  const petalMat = new THREE.PointsMaterial({ color: 0xffc7dc, size: 0.24, transparent: true, opacity: 0.9, depthWrite: false });
+  const sakuraPetals = new THREE.Points(petalGeo, petalMat);
+  beachWorld.add(sakuraPetals);
+
+  // ------------------------------------------------------------------
+  // Map Expansion: User's neighborhood-diorama.glb (2.21 MB, Full Fidelity!)
+  // Seamlessly nestled on the sunny southwest coastal terrace!
+  // ------------------------------------------------------------------
+  // (dioramaPos & terrace constants declared above getTerrainHeight)
+  // [multi-file] DIORAMA_BASE64 moved to ./assets/
+  // ------------------------------------------------------------------
+  // Dedicated Dimension 2: SAKURA HILLS (Dimensi Perumahan — 24 Rumah!)
+  // Reuses single parsed neighborhood-diorama.glb across 6 blocks (0 extra MB!)
+  // Wide boulevard, crosswalks, curbs, central fountain plaza, market,
+  // benches, warm streetlamps (sidewalks only!) & cherry blossom avenue.
+  // ------------------------------------------------------------------
+  const beachPortalPos = { x: -19.5, z: -1.5 };
+  const townPortalPos = { x: 0.0, z: 30.8 };
+  const townFountainPos = { x: 0.0, z: 0.0 };
+  const townMarketPos = { x: 7.4, z: -3.2 };
+  const townCircleColliders = [];
+  const townBoxes = [];
+  const townLampMats = [];
+  const townBlocks = [
+    // 2 cols x 3 rows = 6 blocks x 4 houses = 24 houses!
+    // Aligned cleanly along East-West avenues and the Central N-S Boulevard (x in [-4.2, 4.2])
+    { x: -18.4, z: -46.0, rot: 0 },
+    { x:  18.4, z: -46.0, rot: Math.PI },
+    { x: -18.4, z: -18.0, rot: Math.PI },
+    { x:  18.4, z: -18.0, rot: 0 },
+    { x: -18.4, z:  18.0, rot: 0 },
+    { x:  18.4, z:  18.0, rot: Math.PI },
+  ];
+  const TOWN_ROAD_Y = 0.05; // GLB road/grass deck sits flush at y = 0.05!
+  let townPetals = null;
+  let townPortalRing = null;
+  let beachPortalRing = null;
+  let townFountainWater = null;
+  let townWellUsedAt = -10;
+
+  // Shared helper to build glowing anime dimension portal arch
+  function createDimensionPortal(colorHex, accentHex, labelColor) {
+    const pg = new THREE.Group();
+    const pillarMat = new THREE.MeshLambertMaterial({ color: 0xf4f0e8 });
+    const trimMat = new THREE.MeshLambertMaterial({ color: 0x3b486b });
+    const glowMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.42, side: THREE.DoubleSide });
+    const ringMat = new THREE.MeshBasicMaterial({ color: accentHex });
+    for (const sx of [-1.85, 1.85]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.45, 0.95), trimMat);
+      base.position.set(sx, 0.22, 0);
+      pg.add(base);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 4.0, 8), pillarMat);
+      col.position.set(sx, 2.25, 0);
+      col.castShadow = true;
+      pg.add(col);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.26, 0.75), trimMat);
+      cap.position.set(sx, 4.3, 0);
+      pg.add(cap);
+    }
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.42, 0.85), trimMat);
+    lintel.position.set(0, 4.55, 0);
+    pg.add(lintel);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.28, 1.15), new THREE.MeshLambertMaterial({ color: labelColor }));
+    roof.position.set(0, 4.86, 0);
+    pg.add(roof);
+    const veil = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.0), glowMat);
+    veil.position.set(0, 2.2, 0);
+    pg.add(veil);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.08, 8, 28), ringMat);
+    ring.position.set(0, 2.25, 0.06);
+    pg.add(ring);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: (colorHex === 0xffb3d9) ? glowPinkTex : glowCyanTex,
+      transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    halo.position.set(0, 2.25, 0);
+    halo.scale.set(6.2, 6.2, 1);
+    pg.add(halo);
+    portalHalos.push(halo);
+    return { group: pg, ring: ring, veil: veil };
+  }
+
+  // Place Portal on Sunny Shore 3D (scenic inland clearing west of cottage!)
+  (function buildBeachPortal() {
+    const p = createDimensionPortal(0x63e6ff, 0xffb3d9, 0x45699e);
+    const py = getTerrainHeight(beachPortalPos.x, beachPortalPos.z);
+    p.group.position.set(beachPortalPos.x, py - 0.08, beachPortalPos.z);
+    p.group.rotation.y = Math.PI * 0.42;
+    beachWorld.add(p.group);
+    beachPortalRing = p.ring;
+    // Stepping stones from cottage path to portal
+    const stGeo = new THREE.CylinderGeometry(0.55, 0.62, 0.14, 7);
+    const stMat = new THREE.MeshLambertMaterial({ color: 0xd8d1c2 });
+    const stInst = new THREE.InstancedMesh(stGeo, stMat, 7);
+    const dm = new THREE.Object3D();
+    for (let i = 0; i < 7; i++) {
+      const t = i / 6;
+      const sx = -13.2 + (beachPortalPos.x + 13.2) * t;
+      const sz = -0.2 + (beachPortalPos.z + 0.2) * t + Math.sin(t * Math.PI) * 0.5;
+      dm.position.set(sx, getTerrainHeight(sx, sz) + 0.03, sz);
+      dm.rotation.set(0, i * 0.9, 0);
+      dm.scale.set(1.0 + (i % 2) * 0.18, 1, 0.85);
+      dm.updateMatrix();
+      stInst.setMatrixAt(i, dm.matrix);
+    }
+    beachWorld.add(stInst);
+  })();
+
+  // Build the entire Sakura Hills Residential Dimension (townWorld)
+  (function buildSakuraHillsTown() {
+    // 1. Lush flat green meadow base (no slopes, seamless horizon!)
+    const groundGeo = new THREE.PlaneGeometry(240, 240);
+    const groundMat = new THREE.MeshLambertMaterial({ color: 0x3b8f34 });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -0.02;
+    ground.receiveShadow = true;
+    townWorld.add(ground);
+
+    // 2. Unified Asphalt Street Grid (matching cool blue-gray diorama road 0x5c6678!)
+    // Seamless intersections connecting ALL 6 neighborhood blocks into ONE road network!
+    const roadMat = new THREE.MeshLambertMaterial({ color: 0x3e4756 });
+    const walkMat = new THREE.MeshLambertMaterial({ color: 0xcbbfae });
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xfff7dc });
+
+    // Main N-S Boulevard asphalt (x in [-4.2, 4.2])
+    const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 102), roadMat);
+    nsRoad.rotation.x = -Math.PI / 2;
+    nsRoad.position.set(0, TOWN_ROAD_Y, -10);
+    nsRoad.receiveShadow = true;
+    townWorld.add(nsRoad);
+
+    // Unified E-W Asphalt Connectors at ALL 3 residential block rows (z = -46, -18, +18)
+    // Spans x in [-6.7, +6.7] overlapping both block road edges (-6.4 & +6.4) => ZERO gap / ZERO seam!
+    const rowStreetZs = [-46.0, -18.0, 18.0];
+    rowStreetZs.forEach(function (rz) {
+      const bridge = new THREE.Mesh(new THREE.PlaneGeometry(13.4, 5.8), roadMat);
+      bridge.rotation.x = -Math.PI / 2;
+      bridge.position.set(0, TOWN_ROAD_Y + 0.008, rz);
+      bridge.receiveShadow = true;
+      townWorld.add(bridge);
+    });
+
+    // East-West Cross Avenue at z = -32 (connects Row 1 & Row 2 smoothly!)
+    const ewRoad = new THREE.Mesh(new THREE.PlaneGeometry(66, 5.2), roadMat);
+    ewRoad.rotation.x = -Math.PI / 2;
+    ewRoad.position.set(0, TOWN_ROAD_Y + 0.006, -32);
+    ewRoad.receiveShadow = true;
+    townWorld.add(ewRoad);
+
+    // Segmented Pale Concrete Sidewalks (split cleanly at EVERY street opening — NO sidewalk blocking roads!)
+    const walkSpans = [
+      [-61.0, -49.0],
+      [-43.0, -34.7],
+      [-29.3, -21.0],
+      [-15.0, -10.5],
+      [ 10.5,  15.0],
+      [ 21.0,  34.5]
+    ];
+    for (const sx of [-5.3, 5.3]) {
+      walkSpans.forEach(function (sp) {
+        const len = sp[1] - sp[0];
+        const midZ = (sp[0] + sp[1]) * 0.5;
+        const sw = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, len), walkMat);
+        sw.position.set(sx, 0.03, midZ);
+        sw.receiveShadow = true;
+        townWorld.add(sw);
+      });
+    }
+
+    // White dashed centerlines (main N-S boulevard + E-W connector dashes!)
+    const dashGeo = new THREE.PlaneGeometry(0.24, 2.2);
+    const dashes = new THREE.InstancedMesh(dashGeo, lineMat, 40);
+    const dm = new THREE.Object3D();
+    let di = 0;
+    for (let z = -54; z <= 34; z += 4.2) {
+      if (Math.abs(z) < 10.5 || Math.abs(z + 32) < 3.6 || Math.abs(z + 46) < 3.6 || Math.abs(z + 18) < 3.6 || Math.abs(z - 18) < 3.6) continue;
+      dm.position.set(0, TOWN_ROAD_Y + 0.02, z);
+      dm.rotation.set(-Math.PI / 2, 0, 0);
+      dm.scale.setScalar(1);
+      dm.updateMatrix();
+      dashes.setMatrixAt(di++, dm.matrix);
+    }
+    // E-W connector center dashes bridging left & right blocks across x = 0
+    rowStreetZs.forEach(function (rz) {
+      for (const lx of [-5.4, 5.4]) {
+        dm.position.set(lx, TOWN_ROAD_Y + 0.022, rz);
+        dm.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+        dm.scale.setScalar(1);
+        dm.updateMatrix();
+        dashes.setMatrixAt(di++, dm.matrix);
+      }
+    });
+    dashes.count = di;
+    townWorld.add(dashes);
+
+    // Zebra crosswalk stripes at plaza north/south, cross avenue & side-street mouths!
+    const cwGeo = new THREE.PlaneGeometry(0.62, 2.2);
+    const cwMesh = new THREE.InstancedMesh(cwGeo, lineMat, 72);
+    let ci = 0;
+    for (const cz of [-10.8, 10.8, -28.6, -35.4]) {
+      for (let k = -3; k <= 3; k++) {
+        dm.position.set(k * 1.05, TOWN_ROAD_Y + 0.022, cz);
+        dm.rotation.set(-Math.PI / 2, 0, 0);
+        dm.scale.setScalar(1);
+        dm.updateMatrix();
+        cwMesh.setMatrixAt(ci++, dm.matrix);
+      }
+    }
+    rowStreetZs.forEach(function (rz) {
+      for (const sx of [-4.65, 4.65]) {
+        for (let k = -2; k <= 2; k++) {
+          if (ci >= 72) break;
+          dm.position.set(sx, TOWN_ROAD_Y + 0.024, rz + k * 0.95);
+          dm.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+          dm.scale.setScalar(1);
+          dm.updateMatrix();
+          cwMesh.setMatrixAt(ci++, dm.matrix);
+        }
+      }
+    });
+    cwMesh.count = ci;
+    townWorld.add(cwMesh);
+
+    // 3. Central Town Plaza at (0, 0) — cobblestone circle + Wishing Fountain!
+    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(10.6, 10.8, 0.14, 28), new THREE.MeshLambertMaterial({ color: 0xf0e7d8 }));
+    plaza.position.set(0, 0.01, 0);
+    plaza.receiveShadow = true;
+    townWorld.add(plaza);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(4.2, 4.9, 28), new THREE.MeshBasicMaterial({ color: 0xcbbca7, side: THREE.DoubleSide }));
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.set(0, 0.09, 0);
+    townWorld.add(innerRing);
+
+    // Town Fountain centerpiece (reuses stone style, refills stamina!)
+    const fStone = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
+    const fBase = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.55, 0.72, 16), fStone);
+    fBase.position.set(0, 0.4, 0);
+    fBase.castShadow = true; fBase.receiveShadow = true;
+    townWorld.add(fBase);
+    townFountainWater = new THREE.Mesh(new THREE.CylinderGeometry(2.02, 2.02, 0.12, 16), new THREE.MeshBasicMaterial({ color: 0x45d7f5 }));
+    townFountainWater.position.set(0, 0.72, 0);
+    townWorld.add(townFountainWater);
+    const fPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 1.55, 10), fStone);
+    fPillar.position.set(0, 1.15, 0);
+    townWorld.add(fPillar);
+    const fBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.42, 0.36, 12), fStone);
+    fBowl.position.set(0, 1.9, 0);
+    townWorld.add(fBowl);
+    const fTop = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), new THREE.MeshBasicMaterial({ color: 0x8ef3ff }));
+    fTop.position.set(0, 2.25, 0);
+    townWorld.add(fTop);
+    townCircleColliders.push({ x: 0, z: 0, r: 2.55 });
+
+    // 4. Bakery / Cafe Stall on Plaza Northeast Corner (reuses cozy style!)
+    const cafe = new THREE.Group();
+    cafe.position.set(townMarketPos.x, 0.08, townMarketPos.z);
+    cafe.rotation.y = -Math.PI * 0.25;
+    const woodMat = new THREE.MeshLambertMaterial({ color: 0x8a5a3c });
+    const awningMat = new THREE.MeshLambertMaterial({ color: 0xe35f52 });
+    const awningCream = new THREE.MeshLambertMaterial({ color: 0xfff0d4 });
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.0, 1.25), woodMat);
+    counter.position.y = 0.5; counter.castShadow = true;
+    cafe.add(counter);
+    for (const px of [-1.55, 1.55]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.45, 0.14), woodMat);
+      post.position.set(px, 1.22, -0.45);
+      cafe.add(post);
+      const postF = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.1, 0.14), woodMat);
+      postF.position.set(px, 1.05, 0.45);
+      cafe.add(postF);
+    }
+    for (let i = 0; i < 6; i++) {
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 1.95), i % 2 === 0 ? awningMat : awningCream);
+      stripe.position.set(-1.55 + i * 0.62, 2.38, 0.08);
+      stripe.rotation.x = 0.28;
+      stripe.castShadow = true;
+      cafe.add(stripe);
+    }
+    townWorld.add(cafe);
+    townCircleColliders.push({ x: townMarketPos.x, z: townMarketPos.z, r: 2.0 });
+
+    // 5. Park Benches around Plaza (facing the fountain!)
+    const benchPositions = [
+      { x: -7.5, z: 4.5, r: 1.03 },
+      { x:  7.5, z: 4.5, r: -1.03 },
+      { x: -7.5, z: -4.5, r: 2.11 },
+    ];
+    for (const bp of benchPositions) {
+      const bg = new THREE.Group();
+      bg.position.set(bp.x, 0.08, bp.z);
+      bg.rotation.y = bp.r;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.56), woodMat);
+      seat.position.y = 0.44; seat.castShadow = true; bg.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.48, 0.1), woodMat);
+      back.position.set(0, 0.78, -0.22); bg.add(back);
+      for (const lx of [-0.82, 0.82]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.44, 0.48), new THREE.MeshLambertMaterial({ color: 0x3b3f47 }));
+        leg.position.set(lx, 0.22, 0); bg.add(leg);
+      }
+      townWorld.add(bg);
+      townCircleColliders.push({ x: bp.x, z: bp.z, r: 0.95 });
+      sitSpots.push({ dim: "town", x: bp.x + Math.sin(bp.r) * 0.22, z: bp.z + Math.cos(bp.r) * 0.22, y: 0.08, yaw: bp.r, label: "Bangku Taman" });
+    }
+
+    // 5B. Classic One-Way Sidewalk Benches facing the boulevard (clear of lamps & intersections!)
+    const swBenches = [
+      { x: -6.35, z: -23.0, r:  Math.PI * 0.5 }, // West outer curb facing East (street)
+      { x:  6.35, z: -23.0, r: -Math.PI * 0.5 }, // East outer curb facing West (street)
+      { x: -6.35, z:  13.8, r:  Math.PI * 0.5 }, // West south outer curb facing East
+      { x:  6.35, z:  13.8, r: -Math.PI * 0.5 }  // East south outer curb facing West
+    ];
+    swBenches.forEach(function (sb) {
+      const sbg = new THREE.Group();
+      sbg.position.set(sb.x, 0.08, sb.z);
+      sbg.rotation.y = sb.r;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.11, 0.48), woodMat);
+      seat.position.y = 0.43; seat.castShadow = true; sbg.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.42, 0.09), woodMat);
+      back.position.set(0, 0.72, -0.2); sbg.add(back);
+      const ironMat = new THREE.MeshLambertMaterial({ color: 0x3b3f47 });
+      for (const lx of [-0.72, 0.72]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.43, 0.42), ironMat);
+        leg.position.set(lx, 0.215, 0); sbg.add(leg);
+      }
+      townWorld.add(sbg);
+      townCircleColliders.push({ x: sb.x, z: sb.z, r: 0.75 });
+      sitSpots.push({
+        dim: "town",
+        x: sb.x + Math.sin(sb.r) * 0.18,
+        z: sb.z + Math.cos(sb.r) * 0.18,
+        y: 0.08,
+        yaw: sb.r,
+        label: "Bangku Trotoar"
+      });
+    });
+
+    // 6. Warm Boulevard Streetlamps (strictly on SIDEWALKS |x| = 5.3 — ZERO on road!)
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x3a4354 });
+    const lampZs = [-54, -40, -25, -12, 12.5, 25.5];
+    for (const z of lampZs) {
+      for (const sx of [-5.3, 5.3]) {
+        const lg = new THREE.Group();
+        lg.position.set(sx, 0.12, z);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 6), poleMat);
+        pole.position.y = 1.9; pole.castShadow = true; lg.add(pole);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.08, 0.08), poleMat);
+        arm.position.set(sx < 0 ? 0.35 : -0.35, 3.72, 0); lg.add(arm);
+        const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+        townLampMats.push(bulbMat);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), bulbMat);
+        bulb.position.set(sx < 0 ? 0.68 : -0.68, 3.55, 0); lg.add(bulb);
+        const lHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: glowWarmTex, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false
+        }));
+        lHalo.position.set(sx < 0 ? 0.68 : -0.68, 3.55, 0);
+        lHalo.scale.set(2.1, 2.1, 1);
+        lg.add(lHalo);
+        townWorld.add(lg);
+        townCircleColliders.push({ x: sx, z: z, r: 0.26 });
+      }
+    }
+
+    // 7. Instanced Sakura & Greenery Avenue Trees (strictly along outer perimeter & plaza corners — ZERO in roads!)
+    const treeCoords = [];
+    // Plaza framing sakura trees (strictly clear of N-S boulevard |x|>6.8 & Cafe stall!)
+    const plazaTrees = [
+      { x: -8.6, z:  4.6 },
+      { x:  8.6, z:  4.6 },
+      { x: -8.6, z: -4.6 },
+      { x: -7.4, z: -8.2 },
+      { x:  7.4, z: -8.2 },
+      { x: -7.4, z:  8.2 },
+      { x:  7.4, z:  8.2 },
+    ];
+    plazaTrees.forEach(function (pt) {
+      treeCoords.push({ x: pt.x, z: pt.z, sakura: true, sc: 1.02 });
+    });
+    // Outer park ring framing the whole residential district
+    for (let z = -62; z <= 38; z += 10) {
+      treeCoords.push({ x: -35.5, z: z, sakura: (Math.abs(z) % 20 === 0), sc: 1.15 });
+      treeCoords.push({ x:  35.5, z: z, sakura: (Math.abs(z) % 20 === 10), sc: 1.15 });
+    }
+    for (let x = -30; x <= 30; x += 10) {
+      treeCoords.push({ x: x, z: -63.0, sakura: (Math.abs(x) % 20 === 0), sc: 1.15 });
+      if (Math.abs(x) > 8) {
+        treeCoords.push({ x: x, z: 36.5, sakura: true, sc: 1.05 });
+      }
+    }
+    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 2.35, 7);
+    const trunkMat = new THREE.MeshLambertMaterial({ map: sharedBarkTex, color: 0x5c3c28 });
+    const leafGeo = new THREE.IcosahedronGeometry(1.52, 1);
+    const leafSakuraMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const leafGreenMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const sakuraPalette = [0xe84393, 0xf43f8e, 0xfb7185, 0xec4899, 0xd63384];
+    const greenPalette = [0x15803d, 0x16a34a, 0x059669, 0x4d7c0f, 0x22c55e];
+    const tTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
+    const sakuraList = treeCoords.filter(t => t.sakura);
+    const greenList = treeCoords.filter(t => !t.sakura);
+    const tSakura = new THREE.InstancedMesh(leafGeo, leafSakuraMat, sakuraList.length);
+    const tSakuraTop = new THREE.InstancedMesh(leafGeo, leafSakuraMat, sakuraList.length);
+    const tGreen = new THREE.InstancedMesh(leafGeo, leafGreenMat, greenList.length);
+    const tGreenTop = new THREE.InstancedMesh(leafGeo, leafGreenMat, greenList.length);
+    const _tcCol = new THREE.Color();
+    let si = 0, gi = 0;
+    treeCoords.forEach((tc, i) => {
+      dm.position.set(tc.x, 1.12 * tc.sc, tc.z);
+      dm.rotation.set(0, i * 1.1, 0);
+      dm.scale.setScalar(tc.sc);
+      dm.updateMatrix();
+      tTrunks.setMatrixAt(i, dm.matrix);
+      dm.position.set(tc.x, 2.95 * tc.sc, tc.z);
+      dm.scale.set(tc.sc * 1.14, tc.sc * 0.88, tc.sc * 1.14);
+      dm.updateMatrix();
+      if (tc.sakura) {
+        _tcCol.setHex(sakuraPalette[si % sakuraPalette.length]);
+        tSakura.setMatrixAt(si, dm.matrix);
+        tSakura.setColorAt(si, _tcCol);
+        dm.position.set(tc.x + Math.sin(i * 1.9) * 0.35, 3.85 * tc.sc, tc.z + Math.cos(i * 1.9) * 0.35);
+        dm.scale.set(tc.sc * 0.78, tc.sc * 0.68, tc.sc * 0.78);
+        dm.updateMatrix();
+        tSakuraTop.setMatrixAt(si, dm.matrix);
+        tSakuraTop.setColorAt(si, _tcCol.clone().offsetHSL(0.01, 0.04, 0.07));
+        si++;
+      } else {
+        _tcCol.setHex(greenPalette[gi % greenPalette.length]);
+        tGreen.setMatrixAt(gi, dm.matrix);
+        tGreen.setColorAt(gi, _tcCol);
+        dm.position.set(tc.x + Math.sin(i * 1.7) * 0.32, 3.82 * tc.sc, tc.z + Math.cos(i * 1.7) * 0.32);
+        dm.scale.set(tc.sc * 0.76, tc.sc * 0.68, tc.sc * 0.76);
+        dm.updateMatrix();
+        tGreenTop.setMatrixAt(gi, dm.matrix);
+        tGreenTop.setColorAt(gi, _tcCol.clone().offsetHSL(0.01, 0.05, 0.07));
+        gi++;
+      }
+      townCircleColliders.push({ x: tc.x, z: tc.z, r: 0.45 * tc.sc });
+    });
+    if (tSakura.instanceColor) tSakura.instanceColor.needsUpdate = true;
+    if (tSakuraTop.instanceColor) tSakuraTop.instanceColor.needsUpdate = true;
+    if (tGreen.instanceColor) tGreen.instanceColor.needsUpdate = true;
+    if (tGreenTop.instanceColor) tGreenTop.instanceColor.needsUpdate = true;
+    tTrunks.castShadow = true;
+    tSakura.castShadow = true;
+    tSakuraTop.castShadow = true;
+    tGreen.castShadow = true;
+    tGreenTop.castShadow = true;
+    townWorld.add(tTrunks);
+    townWorld.add(tSakura);
+    townWorld.add(tSakuraTop);
+    townWorld.add(tGreen);
+    townWorld.add(tGreenTop);
+
+    // 7B. Vivid Plaza Flower Planters ringing the Fountain (1 instanced draw call!)
+    const fColors = [0xec4899, 0xfacc15, 0xfb7185, 0x38bdf8, 0xa855f7, 0xf97316];
+    const pfCount = 24;
+    const pfGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    const pfMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const pfInst = new THREE.InstancedMesh(pfGeo, pfMat, pfCount);
+    for (let k = 0; k < pfCount; k++) {
+      const ang = (k / pfCount) * Math.PI * 2;
+      const rad = 3.1 + (k % 2) * 0.42;
+      dm.position.set(Math.cos(ang) * rad, 0.24, Math.sin(ang) * rad);
+      dm.rotation.set(k * 0.4, k * 0.7, 0);
+      dm.scale.set(1.0 + (k % 3) * 0.14, 0.9, 1.0 + (k % 2) * 0.14);
+      dm.updateMatrix();
+      pfInst.setMatrixAt(k, dm.matrix);
+      _tcCol.setHex(fColors[k % fColors.length]);
+      pfInst.setColorAt(k, _tcCol);
+    }
+    if (pfInst.instanceColor) pfInst.instanceColor.needsUpdate = true;
+    townWorld.add(pfInst);
+
+    // Terracotta rim ring around the fountain flowers
+    const rimRing = new THREE.Mesh(
+      new THREE.TorusGeometry(3.32, 0.16, 6, 32),
+      new THREE.MeshLambertMaterial({ color: 0xb45309 })
+    );
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = 0.12;
+    townWorld.add(rimRing);
+
+    // 8. Drifting Sakura Petals across the boulevard & plaza
+    const pGeo = new THREE.PlaneGeometry(0.18, 0.12);
+    const pMat = new THREE.MeshBasicMaterial({ color: 0xffc7dc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+    townPetals = new THREE.InstancedMesh(pGeo, pMat, 65);
+    const pData = [];
+    for (let i = 0; i < 65; i++) {
+      pData.push({
+        x: (Math.random() - 0.5) * 44,
+        y: 1.5 + Math.random() * 9.0,
+        z: -48 + Math.random() * 82,
+        sp: 0.4 + Math.random() * 0.55,
+        ph: Math.random() * Math.PI * 2
+      });
+    }
+    townPetals.userData.pData = pData;
+    townWorld.add(townPetals);
+
+    // 9. Return Portal back to Sunny Shore 3D at South Boulevard Entrance
+    const rp = createDimensionPortal(0x4ef0d0, 0xffe28a, 0x3b8c88);
+    rp.group.position.set(townPortalPos.x, 0.0, townPortalPos.z);
+    townWorld.add(rp.group);
+    townPortalRing = rp.ring;
+  })();
+
+  // Parse neighborhood-diorama.glb ONCE and clone across all 6 blocks (24 houses = 0 extra MB!)
+  if (typeof THREE.GLTFLoader === "function") {
+    try {
+      const dLoader = new THREE.GLTFLoader();
+      dLoader.load("./assets/neighborhood-diorama.glb", function (gltf) {
+        const template = gltf.scene;
+        template.scale.setScalar(24.0);
+        template.traverse(function (o) {
+          if (o.isMesh) {
+            o.castShadow = true;
+            o.receiveShadow = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach(function (m) {
+                if (m.map) {
+                  m.map.encoding = THREE.sRGBEncoding;
+                  m.map.anisotropy = _maxAniso;
+                } else {
+                  m.map = sharedStuccoTex;
+                  if (m.color && m.color.r > 0.7 && m.color.g > 0.7 && m.color.b > 0.7) {
+                    m.color.multiplyScalar(0.90);
+                  }
+                }
+                if ("roughness" in m) m.roughness = Math.max(m.roughness || 0.72, 0.76);
+                if ("metalness" in m) m.metalness = Math.min(m.metalness || 0, 0.08);
+                m.needsUpdate = true;
+              });
+            }
+          }
+        });
+        // Exact 4 house boxes inside each 24x24 block
+        const localHouses = [
+          { xMin: -9.85, xMax: -2.35, zMin: -9.45, zMax: -4.15 },
+          { xMin:  0.95, xMax:  9.55, zMin: -9.95, zMax: -4.15 },
+          { xMin: -8.25, xMax: -2.30, zMin:  4.15, zMax:  8.95 },
+          { xMin:  1.90, xMax:  7.05, zMin:  4.15, zMax:  9.45 },
+        ];
+        townBlocks.forEach(function (blk) {
+          const clone = template.clone();
+          // Road deck sits ~0.80m above pedestal bottom; bury brown base cleanly underground!
+          clone.position.set(blk.x, TOWN_ROAD_Y - 0.77, blk.z);
+          clone.rotation.y = blk.rot;
+          townWorld.add(clone);
+          // Register exact solid house collision boxes for this block
+          const flip = Math.abs(blk.rot) > 1.5;
+          localHouses.forEach(function (h) {
+            const xMin = flip ? blk.x - h.xMax : blk.x + h.xMin;
+            const xMax = flip ? blk.x - h.xMin : blk.x + h.xMax;
+            const zMin = flip ? blk.z - h.zMax : blk.z + h.zMin;
+            const zMax = flip ? blk.z - h.zMin : blk.z + h.zMax;
+            townBoxes.push({ xMin: xMin, xMax: xMax, zMin: zMin, zMax: zMax });
+          });
+        });
+      }, function (err) {
+        console.warn("Diorama GLB error:", err);
+      });
+    } catch (e) {
+      console.warn("Diorama load error:", e);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Dedicated Dimension 3: NEON SKYLINE (Distrik Kota Modern NTE!)
+  // Uses FULL, untouched futuristic_buildings.glb (5.42 MB, 0 textures!)
+  // Connected from the North end of Sakura Hills Boulevard (z = -56.5)
+  // ------------------------------------------------------------------
+  const townToNeonPortalPos = { x: 0.0, z: -56.5 };
+  const neonReturnPortalPos = { x: 0.0, z: 33.5 };
+  const neonPlazaPos = { x: 0.0, z: 11.0 };
+  const neonCircleColliders = [];
+  const neonBoxes = [];
+  const NEON_ROAD_Y = 0.05;
+  let townToNeonRing = null;
+  let neonReturnRing = null;
+  let neonHoloRing = null;
+  let neonMotes = null;
+  let neonPlazaUsedAt = -10;
+
+  // Portal in Sakura Hills (North Boulevard) -> Neon Skyline!
+  (function buildTownToNeonPortal() {
+    const np = createDimensionPortal(0x38bdf8, 0xc084fc, 0x1e293b);
+    np.group.position.set(townToNeonPortalPos.x, 0.0, townToNeonPortalPos.z);
+    townWorld.add(np.group);
+    townToNeonRing = np.ring;
+  })();
+
+  // Build Neon Skyline futuristic promenade, plaza & streetscape
+  (function buildNeonSkyline() {
+    // 1. Sleek dark slate architectural base
+    const base = new THREE.Mesh(
+      new THREE.PlaneGeometry(260, 260),
+      new THREE.MeshLambertMaterial({ color: 0x1f293b })
+    );
+    base.rotation.x = -Math.PI / 2;
+    base.position.y = -0.02;
+    base.receiveShadow = true;
+    neonWorld.add(base);
+
+    // Subtle futuristic ground grid on inner city deck
+    const grid = new THREE.GridHelper(160, 40, 0x38bdf8, 0x334155);
+    grid.position.y = 0.01;
+    neonWorld.add(grid);
+
+    // 2. Grand Neon Promenade from Return Portal (z=36) to Sky Plaza (z=11)
+    const prom = new THREE.Mesh(
+      new THREE.PlaneGeometry(10.8, 30),
+      new THREE.MeshLambertMaterial({ color: 0x334155 })
+    );
+    prom.rotation.x = -Math.PI / 2;
+    prom.position.set(0, NEON_ROAD_Y, 23.0);
+    prom.receiveShadow = true;
+    neonWorld.add(prom);
+
+    // Glowing cyan/lavender energy light strips flanking the promenade
+    const stripCyan = new THREE.MeshBasicMaterial({ color: 0x38f2ff });
+    const stripViolet = new THREE.MeshBasicMaterial({ color: 0xc084fc });
+    for (const sx of [-5.55, 5.55]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 30), sx < 0 ? stripCyan : stripViolet);
+      strip.position.set(sx, 0.08, 23.0);
+      neonWorld.add(strip);
+      const walk = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.18, 30), new THREE.MeshLambertMaterial({ color: 0x475569 }));
+      walk.position.set(sx < 0 ? -6.7 : 6.7, 0.04, 23.0);
+      walk.receiveShadow = true;
+      neonWorld.add(walk);
+    }
+
+    // 3. Circular Holographic Sky Plaza at (0, 11)
+    const plaza = new THREE.Mesh(
+      new THREE.CylinderGeometry(11.5, 12.2, 0.16, 32),
+      new THREE.MeshLambertMaterial({ color: 0x3e4c63 })
+    );
+    plaza.position.set(neonPlazaPos.x, 0.01, neonPlazaPos.z);
+    plaza.receiveShadow = true;
+    neonWorld.add(plaza);
+
+    const pRing = new THREE.Mesh(
+      new THREE.RingGeometry(10.4, 11.0, 36),
+      new THREE.MeshBasicMaterial({ color: 0x38f2ff, side: THREE.DoubleSide })
+    );
+    pRing.rotation.x = -Math.PI / 2;
+    pRing.position.set(neonPlazaPos.x, 0.10, neonPlazaPos.z);
+    neonWorld.add(pRing);
+
+    // Central Hologram Core (refills stamina & shines!)
+    const corePedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 2.1, 0.65, 16),
+      new THREE.MeshLambertMaterial({ color: 0x1e293b })
+    );
+    corePedestal.position.set(neonPlazaPos.x, 0.35, neonPlazaPos.z);
+    neonWorld.add(corePedestal);
+    const coreOrb = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.95, 0),
+      new THREE.MeshBasicMaterial({ color: 0x67e8f9, wireframe: false })
+    );
+    coreOrb.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
+    neonWorld.add(coreOrb);
+    neonHoloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.15, 0.07, 8, 32),
+      new THREE.MeshBasicMaterial({ color: 0xc084fc })
+    );
+    neonHoloRing.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
+    neonWorld.add(neonHoloRing);
+    const coreHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowCyanTex, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    coreHalo.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
+    coreHalo.scale.set(7.5, 7.5, 1);
+    neonWorld.add(coreHalo);
+    portalHalos.push(coreHalo);
+    neonCircleColliders.push({ x: neonPlazaPos.x, z: neonPlazaPos.z, r: 2.2 });
+
+    // 4. Sleek Modern Streetlamps & Planters strictly along Sidewalks
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+    const planterMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+    const bushMat = new THREE.MeshLambertMaterial({ color: 0x34d399 });
+    for (const lz of [17, 24, 31]) {
+      for (const sx of [-6.7, 6.7]) {
+        const lg = new THREE.Group();
+        lg.position.set(sx, 0.12, lz);
+        const pole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 4.4, 0.16), poleMat);
+        pole.position.y = 2.2;
+        lg.add(pole);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.14), poleMat);
+        arm.position.set(sx < 0 ? 0.52 : -0.52, 4.35, 0);
+        lg.add(arm);
+        const lightBar = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.08, 0.22), sx < 0 ? stripCyan : stripViolet);
+        lightBar.position.set(sx < 0 ? 0.65 : -0.65, 4.24, 0);
+        lg.add(lightBar);
+        neonWorld.add(lg);
+        neonCircleColliders.push({ x: sx, z: lz, r: 0.3 });
+
+        if (lz !== 24) {
+          const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 1.2), planterMat);
+          box.position.set(sx < 0 ? -8.2 : 8.2, 0.22, lz);
+          neonWorld.add(box);
+          const shrub = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 0), bushMat);
+          shrub.position.set(sx < 0 ? -8.2 : 8.2, 0.78, lz);
+          neonWorld.add(shrub);
+        }
+      }
+    }
+
+    // 5. Floating Neon Sky-Data Motes
+    const mGeo = new THREE.OctahedronGeometry(0.16, 0);
+    const mMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.75 });
+    neonMotes = new THREE.InstancedMesh(mGeo, mMat, 55);
+    const mData = [];
+    for (let i = 0; i < 55; i++) {
+      mData.push({
+        x: (Math.random() - 0.5) * 68,
+        y: 1.5 + Math.random() * 14.0,
+        z: -32 + Math.random() * 68,
+        sp: 0.5 + Math.random() * 0.7,
+        ph: Math.random() * Math.PI * 2
+      });
+    }
+    neonMotes.userData.mData = mData;
+    neonWorld.add(neonMotes);
+
+    // 6. Return Portal to Sakura Hills at South Promenade Entrance
+    const rp = createDimensionPortal(0xffb3d9, 0x70f2ff, 0x3b486b);
+    rp.group.position.set(neonReturnPortalPos.x, 0.0, neonReturnPortalPos.z);
+    neonWorld.add(rp.group);
+    neonReturnRing = rp.ring;
+  })();
+
+  // Embed FULL futuristic_buildings.glb (5.42 MB, 0 textures!)
+  // [multi-file] FUTURISTIC_BASE64 moved to ./assets/
+  if (typeof THREE.GLTFLoader === "function") {
+    try {
+      const fLoader = new THREE.GLTFLoader();
+      fLoader.load("./assets/futuristic_buildings.glb", function (gltf) {
+        const fg = gltf.scene;
+        // Auto-normalize scale & anchor cleanly at y = 0 behind the Sky Plaza!
+        const rawBox = new THREE.Box3().setFromObject(fg);
+        const rawSize = new THREE.Vector3();
+        const rawCenter = new THREE.Vector3();
+        rawBox.getSize(rawSize);
+        rawBox.getCenter(rawCenter);
+        const maxHoriz = Math.max(rawSize.x, rawSize.z, 1);
+        const sc = 68.0 / maxHoriz;
+        fg.scale.setScalar(sc);
+        fg.position.set(
+          -rawCenter.x * sc,
+          -rawBox.min.y * sc + 0.02,
+          -rawCenter.z * sc - 22.0
+        );
+        fg.traverse(function (o) {
+          if (o.isMesh) {
+            o.castShadow = false; // Lightweight for Helio G88 (79 meshes)
+            o.receiveShadow = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach(function (m) {
+                if (!m.map) {
+                  m.map = sharedCyberTex.map;
+                  m.emissiveMap = sharedCyberTex.emissiveMap;
+                  if (m.emissive) m.emissive.setHex(0xffffff);
+                  if ("emissiveIntensity" in m) m.emissiveIntensity = 0.72;
+                } else {
+                  m.map.encoding = THREE.sRGBEncoding;
+                  m.map.anisotropy = _maxAniso;
+                }
+                if ("roughness" in m) m.roughness = 0.42;
+                if ("metalness" in m) m.metalness = 0.35;
+                m.needsUpdate = true;
+              });
+            }
+          }
+        });
+        neonWorld.add(fg);
+        // Clean solid skyline district barrier just behind the Sky Plaza so player sees the whole skyline majestically
+        neonBoxes.push({ xMin: -36, xMax: 36, zMin: -58, zMax: -2.0 });
+      }, function (err) {
+        console.warn("Futuristic GLB error:", err);
+      });
+    } catch (e) {
+      console.warn("Futuristic load error:", e);
+    }
+  }
+
+  // Smooth Diegetic Portal Transition (walk-in portal only, scales cleanly to many dimensions!)
+  let portalTransitioning = false;
+  function switchDimension(targetDim) {
+    if (targetDim === currentDim || portalTransitioning) return;
+    portalTransitioning = true;
+    portalCooldown = 2.6;
+    const fade = document.getElementById("portal-fade");
+    if (fade) fade.style.opacity = "1";
+    sfxChime();
+    setTimeout(function () {
+      const prevDim = currentDim;
+      currentDim = targetDim;
+      beachWorld.visible = (currentDim === "beach");
+      townWorld.visible = (currentDim === "town");
+      neonWorld.visible = (currentDim === "neon");
+      if (currentDim === "neon") {
+        nextX = Math.max(-24, Math.min(24, player.position.x + mx * dt));
+        nextZ = Math.max(-1.5, Math.min(35.5, player.position.z + mz * dt));
+        for (let i = 0; i < neonCircleColliders.length; i++) {
+          const c = neonCircleColliders[i];
+          if (Math.hypot(nextX - c.x, nextZ - c.z) < c.r) { blocked = true; break; }
+        }
+        if (!blocked) {
+          for (let i = 0; i < neonBoxes.length; i++) {
+            const b = neonBoxes[i];
+            if (nextX >= b.xMin && nextX <= b.xMax && nextZ >= b.zMin && nextZ <= b.zMax) { blocked = true; break; }
+          }
+        }
+      } else if (currentDim === "town") {
+        if (prevDim === "neon") {
+          player.position.set(0, TOWN_ROAD_Y, -52.0);
+          player.rotation.y = 0; // Face South back toward boulevard & plaza!
+          state.camYaw = 0;
+        } else {
+          player.position.set(0, TOWN_ROAD_Y, 26.8);
+          player.rotation.y = Math.PI; // Face North down the grand boulevard!
+          state.camYaw = Math.PI;
+        }
+        showToast("Sakura Hills");
+      } else if (currentDim === "neon") {
+        player.position.set(0, NEON_ROAD_Y, 29.0);
+        player.rotation.y = Math.PI; // Face North toward Neon Skyline Plaza!
+        state.camYaw = Math.PI;
+        showToast("Neon Skyline");
+      } else {
+        player.position.set(beachPortalPos.x + 3.0, getTerrainHeight(beachPortalPos.x + 3.0, beachPortalPos.z), beachPortalPos.z);
+        player.rotation.y = Math.PI * 0.5;
+        state.camYaw = Math.PI * 0.5;
+        showToast("Sunny Shore 3D");
+      }
+      // Dimension-specific anime atmosphere & color grading (zero extra cost!)
+      if (currentDim === "neon") {
+        skyDome.visible = false;
+        scene.background = new THREE.Color(0x0f1630);
+        scene.fog.color.setHex(0x141d3d);
+        scene.fog.density = 0.0062;
+        hemiLight.color.setHex(0x38bdf8);
+        hemiLight.groundColor.setHex(0x312e81);
+        hemiLight.intensity = 0.72;
+        sunLight.color.setHex(0xdbeafe);
+        sunLight.intensity = 1.08;
+        rimLight.color.setHex(0xe879f9);
+        rimLight.intensity = 0.90;
+        renderer.toneMappingExposure = 1.06;
+      } else if (currentDim === "town") {
+        skyDome.visible = true;
+        scene.background = null;
+        scene.fog.color.setHex(0x8bc9f8);
+        scene.fog.density = 0.0032;
+        hemiLight.color.setHex(0x8fd0ff);
+        hemiLight.groundColor.setHex(0x487a30);
+        hemiLight.intensity = 0.54;
+        sunLight.color.setHex(0xffe5c2);
+        sunLight.intensity = 1.26;
+        rimLight.color.setHex(0xff85b8);
+        rimLight.intensity = 0.36;
+        renderer.toneMappingExposure = 0.95;
+      } else {
+        skyDome.visible = true;
+        scene.background = null;
+        scene.fog.color.setHex(0x78c4fa);
+        scene.fog.density = 0.0036;
+        hemiLight.color.setHex(0x6ec4ff);
+        hemiLight.groundColor.setHex(0x4c7c2c);
+        hemiLight.intensity = 0.54;
+        sunLight.color.setHex(0xffe1a0);
+        sunLight.intensity = 1.25;
+        rimLight.color.setHex(0x7cc8ff);
+        rimLight.intensity = 0.34;
+        renderer.toneMappingExposure = 0.94;
+      }
+      if (typeof applyWeatherState === 'function') applyWeatherState();
+      isSitting = false; activeSeat = null; sitBtn.classList.remove('show');
+      state.velY = 0;
+      state.grounded = true;
+      setTimeout(function () {
+        if (fade) fade.style.opacity = "0";
+        portalTransitioning = false;
+      }, 90);
+    }, 360);
+  }
+
+
+  // ------------------------------------------------------------------
+  // Garden Wooden Chair & Table Set (garden_set_opt.glb — 199 KB, 532 tris!)
+  // Placed cleanly beside cottage patio (Beach) & plaza lawn (Sakura Hills)
+  // ------------------------------------------------------------------
+  // [multi-file] GARDEN_SET_BASE64 moved to ./assets/
+  const gardenPlacements = [
+    { dim: "beach", x: -5.6, z: -1.4, rot: 1.48 },   // Cozy cottage ocean-view patio
+    { dim: "town",  x: -29.5, z:  0.0, rot: 1.57 },  // West green park lawn (inside park, far from road!)
+    { dim: "town",  x:  29.5, z:  0.0, rot: -1.57 }  // East green park lawn (inside park, far from road!)
+  ];
+  if (typeof THREE.GLTFLoader === "function") {
+    try {
+      const gsLoader = new THREE.GLTFLoader();
+      gsLoader.load("./assets/garden_set.glb", function (gltf) {
+        const tmpl = gltf.scene;
+        // Raw bounds in cm: table X[-75..75] Y[-45..45] Z[-37.5..37.5]; scale 0.012 => ~1.8m picnic table
+        tmpl.traverse(function (o) {
+          if (o.isMesh) {
+            o.castShadow = true;
+            o.receiveShadow = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach(function (m) {
+                if (m.map) m.map.encoding = THREE.sRGBEncoding;
+                if ("roughness" in m) m.roughness = 0.82;
+              });
+            }
+          }
+        });
+        // Rotate FBX Z-up nicely if needed and normalize height flush on ground
+        tmpl.scale.setScalar(0.0125);
+        gardenPlacements.forEach(function (gp) {
+          const g = tmpl.clone();
+          const gy = (gp.dim === "beach") ? getTerrainHeight(gp.x, gp.z) : 0.08;
+          g.position.set(gp.x, gy + 0.02, gp.z);
+          g.rotation.y = gp.rot;
+          if (gp.dim === "beach") {
+            beachWorld.add(g);
+            circleColliders.push({ x: gp.x, z: gp.z, r: 0.72 });
+          } else {
+            townWorld.add(g);
+            townCircleColliders.push({ x: gp.x, z: gp.z, r: 0.72 });
+          }
+          // Register BOTH chairs facing the table cleanly!
+          const sinR = Math.sin(gp.rot), cosR = Math.cos(gp.rot);
+          for (const side of [-0.78, 0.78]) {
+            const sx = gp.x + sinR * side;
+            const sz = gp.z + cosR * side;
+            const faceYaw = side < 0 ? gp.rot : gp.rot + Math.PI;
+            sitSpots.push({ dim: gp.dim, x: sx, z: sz, y: gy - 0.02, yaw: faceYaw, label: "Kursi Kayu" });
+          }
+        });
+      }, function (err) {
+        console.warn("Garden set GLB error:", err);
+      });
+    } catch (e) {
+      console.warn("Garden set load error:", e);
+    }
+  }
+
+  // Sit / Stand toggle button handler
+  function toggleSit() {
+    if (isSitting) {
+      // Stand up cleanly in front of the chair
+      isSitting = false;
+      sitTransitionTimer = -0.45;
+      if (activeSeat) {
+        player.position.x = activeSeat.x + Math.sin(activeSeat.yaw) * 0.65;
+        player.position.z = activeSeat.z + Math.cos(activeSeat.yaw) * 0.65;
+        activeSeat = null;
+      }
+      sitBtn.textContent = "🪑 Duduk";
+      sfxJump();
+    } else if (nearestSeat) {
+      // Sit neatly ON the seat facing outward/table
+      isSitting = true;
+      activeSeat = nearestSeat;
+      sitTransitionTimer = 0.55;
+      player.position.set(activeSeat.x, activeSeat.y, activeSeat.z);
+      player.rotation.y = activeSeat.yaw;
+      state.joyX = 0; state.joyY = 0;
+      sitBtn.textContent = "🧍 Berdiri";
+      sitBtn.classList.add("show");
+      sfxChime();
+      showToast("Duduk di " + activeSeat.label);
+    }
+  }
+  sitBtn.addEventListener("pointerdown", function (e) {
+    e.stopPropagation();
+    initAudio();
+    toggleSit();
+  });
+
+  // Soft anime sun glow disc high in the sky
+  (function buildSunGlow() {
+    const sc = document.createElement("canvas");
+    sc.width = 128; sc.height = 128;
+    const sctx = sc.getContext("2d");
+    const g = sctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    g.addColorStop(0, "rgba(255,252,225,0.95)");
+    g.addColorStop(0.28, "rgba(255,240,185,0.52)");
+    g.addColorStop(1, "rgba(255,240,185,0.0)");
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, 128, 128);
+    const sTex = new THREE.CanvasTexture(sc);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: sTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+    sprite.position.set(78, 62, -92);
+    sprite.scale.set(42, 42, 1);
+    scene.add(sprite);
+  })();
+
+  // Gentle Floating Sun-Mote / Sea Breeze Particles
+  const moteCount = 90;
+  const moteGeo = new THREE.BufferGeometry();
+  const motePos = new Float32Array(moteCount * 3);
+  for (let i = 0; i < moteCount; i++) {
+    motePos[i * 3] = (Math.random() - 0.5) * 44 - 4;
+    motePos[i * 3 + 1] = 0.8 + Math.random() * 6.5;
+    motePos[i * 3 + 2] = (Math.random() - 0.5) * 52;
+  }
+  moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
+  const moteMat = new THREE.PointsMaterial({ color: 0xfffce0, size: 0.18, transparent: true, opacity: 0.72, depthWrite: false });
+  const motes = new THREE.Points(moteGeo, moteMat);
+  scene.add(motes);
+
+  // Wind Grass (adapted from vinish.dev CC BY 4.0 wind-grass.js for Three.js r128 & Helio G88)
+  // 10,000 curving wind-swaying blades hugging the coastal meadow in ONE draw call!
+  const grassUniforms = {
+    uTime: { value: 0 },
+    sun: { value: new THREE.Vector3(0.45, 0.7, 0.55).normalize() },
+    wind: { value: 0.65 },
+    tall: { value: 0.95 },
+    dry: { value: 0.30 },
+    root: { value: new THREE.Color("#1f5a1e") },
+    tip: { value: new THREE.Color("#5ec428") },
+    straw: { value: new THREE.Color("#c99e3a") },
+    uFogColor: { value: new THREE.Color(0x78c4fa) },
+    uFogDensity: { value: 0.0036 }
+  };
+  const grassMat = new THREE.ShaderMaterial({
+    name: "WindGrass",
+    uniforms: grassUniforms,
+    side: THREE.DoubleSide,
+    vertexShader: [
+      "uniform float uTime; uniform float wind; uniform float tall;",
+      "varying vec2 vUv; varying vec3 vLocal, vWorld, vNormalW;",
+      "attribute vec4 blade; attribute float bladeY;",
+      "float hash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }",
+      "float noise(vec3 p) {",
+      "  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);",
+      "  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),",
+      "             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);",
+      "}",
+      "void main() {",
+      "  float h = position.y, s = sin(blade.z), c = cos(blade.z);",
+      "  vec3 root0 = (modelMatrix * vec4(blade.x, bladeY, blade.y, 1.0)).xyz;",
+      "  float patch1 = noise(vec3(root0.xz * 0.55, 3.0)), len = (0.42 + 0.34 * patch1) * blade.w * tall;",
+      "  float gust = noise(vec3(root0.x * 0.42 - uTime * 1.25, root0.z * 0.42 - uTime * 0.4, 1.0));",
+      "  float sway = (gust * 1.7 - 0.35 + 0.16 * sin(uTime * 6.0 + blade.z * 5.0)) * wind;",
+      "  vec2 lean = vec2(0.9, 0.3) * sway + vec2(s, c) * 0.32;",
+      "  float bend = h * h * len;",
+      "  vec3 w = root0 + vec3(c * position.x, 0.0, s * position.x) * 0.042 * (0.7 + blade.w * 0.4);",
+      "  w.xz += lean * bend; w.y += len * h - dot(lean, lean) * bend * 0.32;",
+      "  vUv = vec2(gust, h); vLocal = vec3(patch1, blade.w, blade.z); vWorld = w;",
+      "  vNormalW = normalize(vec3(-s * 0.7 + lean.x * h, 1.0, c * 0.7 + lean.y * h));",
+      "  gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);",
+      "}"
+    ].join("\n"),
+    fragmentShader: [
+      "uniform vec3 sun; uniform float dry; uniform vec3 root; uniform vec3 tip; uniform vec3 straw;",
+      "uniform vec3 uFogColor; uniform float uFogDensity;",
+      "varying vec2 vUv; varying vec3 vLocal, vWorld, vNormalW;",
+      "void main() {",
+      "  float h = vUv.y;",
+      "  float d = smoothstep(1.0 - dry, 1.25 - dry * 0.75, vLocal.x * 0.8 + fract(vLocal.z * 3.7) * 0.45);",
+      "  vec3 t = mix(tip, straw, d) * (0.78 + 0.3 * fract(vLocal.z * 7.1));",
+      "  vec3 c = mix(root * 0.65, t, pow(h, 0.85));",
+      "  c *= 0.62 + 0.5 * max(dot(normalize(vNormalW), sun), 0.0) + 0.28 * smoothstep(0.45, 0.85, vUv.x) * h;",
+      "  c += t * 0.32 * h * pow(max(dot(normalize(vWorld - cameraPosition), sun), 0.0), 3.0);",
+      "  float fd = length(cameraPosition - vWorld);",
+      "  float fogF = 1.0 - exp(-uFogDensity * uFogDensity * fd * fd);",
+      "  c = mix(c, uFogColor, clamp(fogF, 0.0, 1.0));",
+      "  c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);",
+      "  c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));",
+      "  gl_FragColor = vec4(c, 1.0);",
+      "}"
+    ].join("\n")
+  });
+  const grassGeo = new THREE.InstancedBufferGeometry();
+  grassGeo.setAttribute("position", new THREE.Float32BufferAttribute([-0.5,0,0, 0.5,0,0, -0.4,0.4,0, 0.4,0.4,0, -0.24,0.75,0, 0.24,0.75,0, 0,1,0], 3));
+  grassGeo.setAttribute("normal", new THREE.Float32BufferAttribute([0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1], 3));
+  grassGeo.setAttribute("uv", new THREE.Float32BufferAttribute([0,0, 1,0, 0,0.4, 1,0.4, 0,0.75, 1,0.75, 0.5,1], 2));
+  grassGeo.setIndex([0,1,2, 2,1,3, 2,3,4, 4,3,5, 4,5,6]);
+  const grassMax = 14000;
+  const gBlade = new Float32Array(grassMax * 4);
+  const gBladeY = new Float32Array(grassMax);
+  let placed = 0, tries = 0;
+  while (placed < grassMax && tries < grassMax * 4) {
+    tries++;
+    const z = (Math.random() - 0.5) * 66;
+    const sx = shorelineX(z);
+    const x = sx - 3.8 - Math.random() * 24.0;
+    if (Math.abs(x - pathCenterX(z)) < 1.8) continue;
+    if (Math.abs(x - cottage.x) < 4.5 && Math.abs(z - cottage.z) < 3.6) continue;
+    if (Math.hypot(x - beachPortalPos.x, z - beachPortalPos.z) < 2.6) continue;
+    const y = getTerrainHeight(x, z);
+    gBlade[placed * 4] = x;
+    gBlade[placed * 4 + 1] = z;
+    gBlade[placed * 4 + 2] = Math.random() * 6.2832;
+    gBlade[placed * 4 + 3] = 0.65 + Math.random() * 0.85;
+    gBladeY[placed] = y - 0.03;
+    placed++;
+  }
+  grassGeo.setAttribute("blade", new THREE.InstancedBufferAttribute(gBlade, 4));
+  grassGeo.setAttribute("bladeY", new THREE.InstancedBufferAttribute(gBladeY, 1));
+  grassGeo.instanceCount = placed;
+  grassGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(-12, 2, 0), 48);
+  const grassMesh = new THREE.Mesh(grassGeo, grassMat);
+  beachWorld.add(grassMesh);
+
+  // ------------------------------------------------------------------
+  // 9. Interactive Floating Crystal Shrine (Genshin-style landmark!)
+  // ------------------------------------------------------------------
+  // (shrinePos declared above before buildShrineArch)
+  const shrineGroup = new THREE.Group();
+  shrineGroup.position.set(shrinePos.x, getTerrainHeight(shrinePos.x, shrinePos.z), shrinePos.z);
+  const shrineBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.5, 1.85, 0.4, 8),
+    new THREE.MeshLambertMaterial({ map: sharedStoneTex, color: 0xebe6db })
+  );
+  shrineBase.position.y = 0.2;
+  shrineGroup.add(shrineBase);
+  const crystalMat = new THREE.MeshBasicMaterial({ color: 0x62e6ff });
+  const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.75, 0), crystalMat);
+  crystal.scale.set(0.75, 1.45, 0.75);
+  crystal.position.y = 2.6;
+  shrineGroup.add(crystal);
+  const ringHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(1.15, 0.055, 6, 24),
+    new THREE.MeshBasicMaterial({ color: 0xb6f6ff, transparent: true, opacity: 0.78 })
+  );
+  ringHalo.rotation.x = Math.PI / 2;
+  ringHalo.position.y = 1.65;
+  shrineGroup.add(ringHalo);
+  beachWorld.add(shrineGroup);
+  circleColliders.push({ x: shrinePos.x, z: shrinePos.z, r: 1.55 });
+
+  // ------------------------------------------------------------------
+  // 10. Playable Stylized Anime Character (Elysia / Tactical Girl)
+  // ------------------------------------------------------------------
+  const player = new THREE.Group();
+  const charRoot = new THREE.Group();
+  player.add(charRoot);
+
+  // Lightweight contact shadow blob (extra crisp on Helio G88)
+  const blobShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.55, 16),
+    new THREE.MeshBasicMaterial({ color: 0x16292e, transparent: true, opacity: 0.34, depthWrite: false })
+  );
+  blobShadow.rotation.x = -Math.PI / 2;
+  blobShadow.position.y = 0.04;
+  player.add(blobShadow);
+
+  // Colors inspired by the user's anime-girl.zip texture!
+  const skinMat = new THREE.MeshLambertMaterial({ color: 0xffe4d4 });
+  const hairMat = new THREE.MeshLambertMaterial({ color: 0xd1bfa9 });
+  const outfitGreen = new THREE.MeshLambertMaterial({ color: 0x3b5941 });
+  const outfitDark = new THREE.MeshLambertMaterial({ color: 0x2c3033 });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x9b5ea6 });
+  const outlineMat = new THREE.MeshBasicMaterial({ color: 0x2d2428, side: THREE.BackSide });
+
+  function addWithOutline(parent, geo, mat, ox, oy, oz, scaleOutline) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(ox, oy, oz);
+    m.castShadow = true;
+    parent.add(m);
+    if (scaleOutline) {
+      const o = new THREE.Mesh(geo, outlineMat);
+      o.scale.setScalar(scaleOutline);
+      m.add(o);
+    }
+    return m;
+  }
+
+  // Legs
+  const legL = new THREE.Group(); legL.position.set(-0.14, 0.56, 0); charRoot.add(legL);
+  const legR = new THREE.Group(); legR.position.set(0.14, 0.56, 0); charRoot.add(legR);
+  addWithOutline(legL, new THREE.CylinderGeometry(0.085, 0.07, 0.52, 8), skinMat, 0, -0.26, 0, 1.08);
+  addWithOutline(legL, new THREE.BoxGeometry(0.15, 0.14, 0.24), outfitDark, 0, -0.5, 0.04, 1.07);
+  addWithOutline(legR, new THREE.CylinderGeometry(0.085, 0.07, 0.52, 8), skinMat, 0, -0.26, 0, 1.08);
+  addWithOutline(legR, new THREE.BoxGeometry(0.15, 0.14, 0.24), outfitDark, 0, -0.5, 0.04, 1.07);
+
+  // Torso + Skirt/Coat
+  const torso = addWithOutline(charRoot, new THREE.CylinderGeometry(0.18, 0.24, 0.52, 8), outfitGreen, 0, 0.85, 0, 1.06);
+  const skirt = addWithOutline(charRoot, new THREE.ConeGeometry(0.38, 0.36, 10), outfitDark, 0, 0.62, 0, 1.06);
+  // Tactical belt accent
+  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.24, 0.07, 10), outfitDark);
+  belt.position.set(0, 0.72, 0);
+  charRoot.add(belt);
+
+  // Arms
+  const armL = new THREE.Group(); armL.position.set(-0.27, 1.04, 0); charRoot.add(armL);
+  const armR = new THREE.Group(); armR.position.set(0.27, 1.04, 0); charRoot.add(armR);
+  addWithOutline(armL, new THREE.CylinderGeometry(0.065, 0.055, 0.44, 7), outfitGreen, 0, -0.2, 0, 1.08);
+  addWithOutline(armR, new THREE.CylinderGeometry(0.065, 0.055, 0.44, 7), outfitGreen, 0, -0.2, 0, 1.08);
+
+  // Simple stylized sword held in right arm
+  const sword = new THREE.Group();
+  sword.position.set(0, -0.4, 0.08);
+  sword.rotation.x = Math.PI * 0.42;
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.78, 0.11), new THREE.MeshBasicMaterial({ color: 0xccf4ff }));
+  blade.position.y = 0.42;
+  sword.add(blade);
+  const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.08), new THREE.MeshLambertMaterial({ color: 0x3b4956 }));
+  sword.add(hilt);
+  armR.add(sword);
+
+  // Head (cute anime proportions)
+  const head = new THREE.Group(); head.position.set(0, 1.38, 0); charRoot.add(head);
+  addWithOutline(head, new THREE.SphereGeometry(0.32, 14, 12), skinMat, 0, 0, 0, 1.055);
+  // Anime Hair Dome & Back Locks
+  addWithOutline(head, new THREE.SphereGeometry(0.355, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat, 0, 0.03, -0.03, 1.05);
+  addWithOutline(head, new THREE.BoxGeometry(0.56, 0.48, 0.24), hairMat, 0, -0.1, -0.2, 1.05);
+  // Cute hair bangs
+  [-0.14, 0, 0.14].forEach((bx) => {
+    const bang = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 5), hairMat);
+    bang.position.set(bx, 0.14, 0.29);
+    bang.rotation.x = Math.PI + 0.18;
+    head.add(bang);
+  });
+  // Purple-pink anime eyes (+Z forward)
+  [-0.11, 0.11].forEach((ex) => {
+    const eye = new THREE.Mesh(new THREE.CircleGeometry(0.055, 10), eyeMat);
+    eye.position.set(ex, -0.02, 0.312);
+    head.add(eye);
+    const shine = new THREE.Mesh(new THREE.CircleGeometry(0.02, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    shine.position.set(ex - 0.015, 0.005, 0.318);
+    head.add(shine);
+  });
+
+  // ------------------------------------------------------------------
+  // 10B. Load klee_fbx.glb (Standing Playable Klee, Single Clean Skin!)
+  // ------------------------------------------------------------------
+  // Main Character: anime_girl_rigged.glb + 11 Retargeted Animations (a1-a5.glb!)
+  let glbLoaded = false;
+  const kBones = {};
+  const kRest = {};
+  const kWorldRest = {};
+  const kWorldRestInv = {};
+  let ANIME_ANIMS = {};
+  fetch("./assets/anime_anims_hd.json")
+    .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(function (data) { ANIME_ANIMS = data; })
+    .catch(function (err) { console.warn("Anim JSON load error:", err); showToast("Gagal muat animasi: " + err.message); });
+  let curAnimName = "Breathing Idle";
+  let prevAnimName = "Breathing Idle";
+  let animTime = 0;
+  let prevAnimTime = 0;
+  let crossfade = 1.0; // 0..1 blend from prev -> cur
+  let cfSpeed = 4.2;   // adaptive crossfade speed per transition type
+  let smoothMag = 0.0; // inertia-smoothed joystick speed for zero flicker
+  const LOCO_CLIPS = { "Slow Walk": 1, "Walk": 1, "Brisk Walk": 1, "Jog": 1, "Run": 1, "Sprint": 1 };
+  let landTimer = 0;
+  let wasGrounded = true;
+  let waveTimer = 0;
+  let idleCycleTimer = 0;
+  let idleIdx = 0;
+  let gestureIdx = 0;
+  const idlePool = ["Breathing Idle", "Look Around", "Weight Shift", "Hands On Hips", "Arms Crossed", "Idle"];
+  const gesturePool = ["Wave", "Salute", "Thumbs Up", "Clap", "Bow", "Shrug"];
+  const _animQPrev = new THREE.Quaternion();
+  const _animQPrev2 = new THREE.Quaternion();
+  const _animQ = new THREE.Quaternion();
+  const _animQ2 = new THREE.Quaternion();
+  const _animTmp = new THREE.Quaternion();
+
+  // [multi-file] GLB_BASE64 moved to ./assets/
+  function base64ToArrayBuffer(b64) {
+    const binStr = atob(b64);
+    const len = binStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  if (typeof THREE.GLTFLoader === "function") {
+    const loader = new THREE.GLTFLoader();
+    try {
+      loader.load("./assets/hikari.glb", function (gltf) {
+        const model = gltf.scene;
+        // Exact GLB bounds verified directly from mesh accessors: Y [0.000, 1.652m]
+        // (Avoid Box3.setFromObject on SkinnedMesh in Three.js r128 — can return NaN/huge bounds!)
+        model.scale.setScalar(0.96); // exact ~1.58m anime height!
+        model.position.set(0, 0, 0); // feet planted directly at Y = 0!
+
+        model.traverse(function (obj) {
+          if (obj.isMesh) {
+            obj.castShadow = true;
+            obj.receiveShadow = false;
+            obj.frustumCulled = false;
+            if (obj.material) {
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              mats.forEach(function (m) {
+                m.side = THREE.DoubleSide;
+                m.visible = true;
+                if (m.transparent && m.opacity < 0.05) { m.opacity = 1.0; }
+                if (m.map) m.map.encoding = THREE.sRGBEncoding;
+                if ("roughness" in m) m.roughness = 0.85;
+                if ("metalness" in m) m.metalness = 0.02;
+                m.needsUpdate = true;
+              });
+            }
+          }
+        });
+
+        model.updateMatrixWorld(true);
+        const wanted = [
+          "Hips_108", "Spine_99", "Chest_98", "Neck_59", "Head_58",
+          "Left shoulder_78", "Left arm_77", "Left elbow_76", "Left wrist_75",
+          "Right shoulder_97", "Right arm_96", "Right elbow_95", "Right wrist_94",
+          "Left leg_103", "Left knee_102", "Left ankle_101", "Left toe_100",
+          "Right leg_107", "Right knee_106", "Right ankle_105", "Right toe_104"
+        ];
+        model.traverse(function (obj) {
+          if (obj.name && wanted.indexOf(obj.name) !== -1) {
+            kBones[obj.name] = obj;
+            kRest[obj.name] = obj.quaternion.clone();
+            const wq = new THREE.Quaternion();
+            obj.getWorldQuaternion(wq);
+            kWorldRest[obj.name] = wq;
+            kWorldRestInv[obj.name] = wq.clone().invert();
+          }
+        });
+
+        let _hkMeshes = 0;
+        let _hkBones = 0;
+        model.traverse(function (o) {
+          if (o.isMesh || o.isSkinnedMesh) {
+            _hkMeshes++;
+            o.frustumCulled = false;
+            if (o.skeleton && o.skeleton.bones) _hkBones = Math.max(_hkBones, o.skeleton.bones.length);
+          }
+        });
+        if (_hkMeshes > 0) {
+          while (charRoot.children.length > 0) charRoot.remove(charRoot.children[0]);
+          charRoot.add(model);
+        } else {
+          showToast("Model HIKARI kosong (0 mesh)");
+        }
+        glbLoaded = true;
+        showToast("HIKARI aktif (" + _hkMeshes + " mesh, " + _hkBones + " tulang GPU, 34 animasi 24 FPS)");
+      }, function (err) {
+        console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err));
+      });
+    } catch (e) {
+      console.warn("Anime GLB load error:", e); showToast("Error HIKARI: " + (e && e.message ? e.message : e));
+    }
+  }
+
+  // Real Genshin Walk Cycle keyframes (parsed from Walk Cycle_5.5.vmd by Hotaru7MMD)
+  // (Old Klee VMD data removed — now using 11 retargeted a1-a5.glb clips!)
+
+  // ------------------------------------------------------------------
+  // 11. Lightweight VFX Pools (Slash Arc, Frost Ring, Flame Ring)
+  // ------------------------------------------------------------------
+  const vfxList = [];
+  function spawnRing(color, maxScale, dur, yOffset) {
+    const mesh = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 0.72, 24),
+      new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false })
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(player.position.x, player.position.y + (yOffset || 0.25), player.position.z);
+    scene.add(mesh);
+    vfxList.push({ mesh: mesh, t: 0, dur: dur, maxScale: maxScale, type: "ring" });
+  }
+  function spawnSlashArc() {
+    const arc = new THREE.Mesh(
+      new THREE.RingGeometry(0.9, 1.35, 14, 1, -0.9, 1.8),
+      new THREE.MeshBasicMaterial({ color: 0xe6faff, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false })
+    );
+    arc.rotation.x = -Math.PI / 2;
+    arc.position.set(player.position.x, player.position.y + 0.95, player.position.z);
+    arc.rotation.z = -player.rotation.y + Math.PI / 2;
+    scene.add(arc);
+    vfxList.push({ mesh: arc, t: 0, dur: 0.22, maxScale: 1.45, type: "slash" });
+  }
+
+  // ------------------------------------------------------------------
+  // 12. Game State, Controls (Keyboard + Touch Joystick + Drag Camera)
+  // ------------------------------------------------------------------
+  const state = {
+    camYaw: 0.0,
+    camPitch: 0.30,
+    camDist: 5.4,
+    velY: 0,
+    grounded: true,
+    stamina: 100,
+    hp: 1248,
+    maxHp: 1248,
+    cdEvade: 0,
+    cdSkill: 0,
+    cdUlt: 0,
+    dashTimer: 0,
+    slashTimer: 0,
+    visitedCottage: false,
+    visitedShrine: false,
+    joyX: 0,
+    joyY: 0
+  };
+
+  const keys = {};
+  window.addEventListener("keydown", (e) => {
+    keys[e.code] = true;
+    initAudio();
+    if (e.code === "Space") doJump();
+    if (e.code === "KeyJ") doAttack();
+    if (e.code === "KeyQ") doSkill();
+    if (e.code === "KeyE") doUlt();
+    if (e.code === "ShiftLeft" || e.code === "ShiftRight") doEvade();
+  });
+  window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+  // Smooth Genshin-style camera orbit (drag + wheel + mobile pinch-zoom)
+  let dragging = false, lastX = 0, lastY = 0;
+  let camTargetYaw = state.camYaw, camTargetPitch = state.camPitch, camTargetDist = state.camDist;
+  const activeTouches = new Map();
+  let lastPinchDist = 0;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    initAudio();
+    activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activeTouches.size === 1) {
+      dragging = true; lastX = e.clientX; lastY = e.clientY;
+    } else if (activeTouches.size === 2) {
+      dragging = false;
+      const pts = Array.from(activeTouches.values());
+      lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    }
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (activeTouches.size === 2) {
+      const pts = Array.from(activeTouches.values());
+      const pd = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (lastPinchDist > 0) {
+        camTargetDist = Math.max(2.6, Math.min(11.5, camTargetDist - (pd - lastPinchDist) * 0.025));
+      }
+      lastPinchDist = pd;
+      return;
+    }
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    camTargetYaw -= dx * 0.0068;
+    camTargetPitch = Math.max(0.06, Math.min(1.12, camTargetPitch + dy * 0.0055));
+  });
+  function endPointer(e) {
+    activeTouches.delete(e.pointerId);
+    if (activeTouches.size < 2) lastPinchDist = 0;
+    if (activeTouches.size === 0) dragging = false;
+  }
+  window.addEventListener("pointerup", endPointer);
+  window.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    camTargetDist = Math.max(2.6, Math.min(11.5, camTargetDist + e.deltaY * 0.004));
+  }, { passive: false });
+
+  // Virtual Joystick
+  const joyZone = document.getElementById("joystick-zone");
+  const joyKnob = document.getElementById("joystick-knob");
+  let joyActive = false, joyId = null;
+  function updateJoystick(clientX, clientY) {
+    const r = joyZone.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const maxR = r.width * 0.36;
+    let dx = clientX - cx, dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
+    joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    state.joyX = dx / maxR;
+    state.joyY = dy / maxR;
+  }
+  joyZone.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    initAudio();
+    joyActive = true; joyId = e.pointerId;
+    joyZone.setPointerCapture(e.pointerId);
+    updateJoystick(e.clientX, e.clientY);
+  });
+  joyZone.addEventListener("pointermove", (e) => {
+    if (!joyActive || e.pointerId !== joyId) return;
+    updateJoystick(e.clientX, e.clientY);
+  });
+  function endJoystick() {
+    joyActive = false; joyId = null;
+    joyKnob.style.transform = "translate(0px, 0px)";
+    state.joyX = 0; state.joyY = 0;
+  }
+  joyZone.addEventListener("pointerup", endJoystick);
+  joyZone.addEventListener("pointercancel", endJoystick);
+
+  // Toast helper
+  let toastTimer = null;
+  const toastEl = document.getElementById("toast");
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+  }
+
+  // Actions
+  function doJump() {
+    if (isSitting) { toggleSit(); return; }
+    if (!state.grounded) return;
+    state.velY = 7.4;
+    state.grounded = false;
+    sfxJump();
+  }
+  function doAttack() {
+    state.slashTimer = 0.24;
+    spawnSlashArc();
+    sfxSlash();
+  }
+  function doEvade() {
+    if (state.cdEvade > 0 || state.stamina < 20) return;
+    state.stamina -= 20;
+    state.cdEvade = 0.9;
+    state.dashTimer = 0.22;
+    spawnRing(0xffffff, 1.5, 0.28, 0.15);
+    sfxDash();
+  }
+  function doSkill() {
+    if (state.cdSkill > 0) return;
+    state.cdSkill = 3.0;
+    spawnRing(0x6ee7ff, 3.8, 0.55, 0.2);
+    sfxFrost();
+    showToast("Frost Burst!");
+  }
+  function doUlt() {
+    if (state.cdUlt > 0) return;
+    state.cdUlt = 6.0;
+    spawnRing(0xffa940, 6.2, 0.75, 0.25);
+    spawnRing(0xffe066, 4.4, 0.6, 0.45);
+    sfxUlt();
+    showToast("Solar Flame!");
+  }
+
+  document.getElementById("btn-atk").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doAttack(); });
+  document.getElementById("btn-evade").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doEvade(); });
+  document.getElementById("btn-skill").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doSkill(); });
+  document.getElementById("btn-ult").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doUlt(); });
+  document.getElementById("btn-jump").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doJump(); });
+
+  // Utility buttons
+  function applyTimePreset(idx) {
+    const p = timePresets[idx];
+    scene.fog.color.setHex(p.fog);
+    const skyTints = [0xffffff, 0xffb380, 0x263f70];
+    skyMat.color.setHex(skyTints[idx] || 0xffffff);
+    sunLight.color.setHex(p.sunCol);
+    sunLight.intensity = p.sunInt;
+    hemiLight.color.setHex(p.hemiSky);
+    hemiLight.groundColor.setHex(p.hemiGnd);
+    hemiLight.intensity = p.hemiInt;
+    waterUniforms.uShallow.value.setHex(p.waterShallow);
+    waterUniforms.uDeep.value.setHex(p.waterDeep);
+    waterUniforms.uSkyColor.value.setHex(p.skyMid);
+    waterUniforms.uSunColor.value.setHex(p.sunCol);
+    windowMats.forEach((m) => m.color.setHex(p.windowGlow));
+    renderer.toneMappingExposure = p.exposure;
+    document.getElementById("time-icon").textContent = p.icon;
+    document.getElementById("time-label").textContent = p.name;
+    applyWeatherState();
+  }
+  function applyWeatherState() {
+    const wp = weatherPresets[weatherIdx];
+    const tp = timePresets[timeIdx];
+    const baseFog = (currentDim === "neon") ? 0.0062 : (currentDim === "town" ? 0.0032 : 0.0036);
+    scene.fog.density = baseFog * wp.fogMul;
+    const baseSun = (currentDim === "neon") ? 1.25 : tp.sunInt;
+    sunLight.intensity = baseSun * wp.sunMul;
+    if (wp.skyTint && currentDim !== "neon") {
+      skyMat.color.setHex(wp.skyTint);
+    } else if (currentDim !== "neon") {
+      const skyTints = [0xffffff, 0xffb380, 0x263f70];
+      skyMat.color.setHex(skyTints[timeIdx] || 0xffffff);
+    }
+    rainLines.visible = (weatherIdx === 2);
+    if (typeof grassUniforms !== 'undefined') {
+      grassUniforms.wind.value = (weatherIdx === 2) ? 1.35 : ((weatherIdx === 1) ? 0.35 : 0.65);
+      grassUniforms.uFogColor.value.copy(scene.fog.color);
+      grassUniforms.uFogDensity.value = scene.fog.density;
+    }
+    if (typeof waterUniforms !== 'undefined') {
+      if (wp.skyTint) waterUniforms.uSkyColor.value.setHex(wp.skyTint);
+      else waterUniforms.uSkyColor.value.setHex(tp.skyMid);
+    }
+    document.getElementById("weather-icon").textContent = wp.icon;
+    document.getElementById("weather-label").textContent = wp.name;
+  }
+  document.getElementById("btn-weather").addEventListener("click", (e) => {
+    e.stopPropagation();
+    initAudio();
+    weatherIdx = (weatherIdx + 1) % weatherPresets.length;
+    applyWeatherState();
+    sfxChime();
+    showToast("Cuaca: " + weatherPresets[weatherIdx].name);
+  });
+  document.getElementById("btn-time").addEventListener("click", (e) => {
+    e.stopPropagation();
+    initAudio();
+    timeIdx = (timeIdx + 1) % timePresets.length;
+    applyTimePreset(timeIdx);
+    showToast("Waktu: " + timePresets[timeIdx].name);
+  });
+  btnGfx.addEventListener("click", (e) => {
+    e.stopPropagation();
+    highGfx = !highGfx;
+    renderer.setPixelRatio(highGfx ? Math.min(window.devicePixelRatio || 1, 2) : Math.min(window.devicePixelRatio || 1, 1.25));
+    renderer.shadowMap.enabled = highGfx ? true : true;
+    grassMesh.visible = true;
+    gfxLabel.textContent = highGfx ? "HD Tinggi" : "G88 Ringan";
+    showToast(highGfx ? "Mode HD Tinggi aktif" : "Mode Helio G88 Ringan aktif");
+  });
+  document.getElementById("btn-cam").addEventListener("click", (e) => {
+    e.stopPropagation();
+    camTargetYaw = player.rotation.y + Math.PI;
+    camTargetPitch = 0.28;
+    camTargetDist = (container.clientWidth < container.clientHeight) ? 6.4 : 5.2;
+    showToast("Kamera direset");
+  });
+  document.getElementById("btn-mute").addEventListener("click", (e) => {
+    e.stopPropagation();
+    initAudio();
+    muted = !muted;
+    if (oceanGain) oceanGain.gain.value = muted ? 0 : 0.08;
+    document.getElementById("icon-audio").style.opacity = muted ? "0.4" : "1";
+    showToast(muted ? "Audio dimatikan" : "Audio aktif");
+  });
+
+  // ------------------------------------------------------------------
+  // 13. Minimap Renderer
+  // ------------------------------------------------------------------
+  const miniCanvas = document.getElementById("minimap");
+  const miniCtx = miniCanvas.getContext("2d");
+  function drawMinimap() {
+    const w = miniCanvas.width, h = miniCanvas.height;
+    miniCtx.clearRect(0, 0, w, h);
+    miniCtx.fillStyle = "#5cb860";
+    miniCtx.fillRect(0, 0, w, h);
+    const scale = 2.0;
+    const cx = w / 2, cy = h / 2;
+    const px = player.position.x, pz = player.position.z;
+
+    if (currentDim === "town") {
+      // Town boulevard background
+      miniCtx.fillStyle = "#6ec256";
+      miniCtx.fillRect(0, 0, w, h);
+      // Roads
+      miniCtx.fillStyle = "#4b5362";
+      miniCtx.fillRect(cx + (-4.2 - px) * scale, cy + (-62 - pz) * scale, 8.4 * scale, 102 * scale);
+      miniCtx.fillRect(cx + (-33 - px) * scale, cy + (-34.6 - pz) * scale, 66 * scale, 5.2 * scale);
+      // 6 Residential Blocks (24 houses)
+      miniCtx.fillStyle = "#e3c8a8";
+      townBlocks.forEach(function (blk) {
+        miniCtx.fillRect(cx + (blk.x - 12 - px) * scale, cy + (blk.z - 12 - pz) * scale, 24 * scale, 24 * scale);
+      });
+      // Central Plaza + Fountain
+      miniCtx.fillStyle = "#ede6d6";
+      miniCtx.beginPath(); miniCtx.arc(cx + (0 - px) * scale, cy + (0 - pz) * scale, 10.6 * scale, 0, Math.PI * 2); miniCtx.fill();
+      miniCtx.fillStyle = "#45d7f5";
+      miniCtx.beginPath(); miniCtx.arc(cx + (0 - px) * scale, cy + (0 - pz) * scale, 2.5 * scale, 0, Math.PI * 2); miniCtx.fill();
+      // Return Portal icon (to Sunny Shore)
+      miniCtx.fillStyle = "#4ef0d0";
+      miniCtx.beginPath(); miniCtx.arc(cx + (townPortalPos.x - px) * scale, cy + (townPortalPos.z - pz) * scale, 3.8, 0, Math.PI * 2); miniCtx.fill();
+      // North Portal icon (to Neon Skyline!)
+      miniCtx.fillStyle = "#38bdf8";
+      miniCtx.beginPath(); miniCtx.arc(cx + (townToNeonPortalPos.x - px) * scale, cy + (townToNeonPortalPos.z - pz) * scale, 4.2, 0, Math.PI * 2); miniCtx.fill();
+    } else if (currentDim === "neon") {
+      miniCtx.fillStyle = "#1e293b";
+      miniCtx.fillRect(0, 0, w, h);
+      // City skyline block
+      miniCtx.fillStyle = "#38bdf8";
+      miniCtx.fillRect(cx + (-34 - px) * scale, cy + (-46 - pz) * scale, 68 * scale, 44 * scale);
+      // Promenade
+      miniCtx.fillStyle = "#475569";
+      miniCtx.fillRect(cx + (-5.4 - px) * scale, cy + (8 - pz) * scale, 10.8 * scale, 28 * scale);
+      // Sky Plaza
+      miniCtx.fillStyle = "#67e8f9";
+      miniCtx.beginPath(); miniCtx.arc(cx + (0 - px) * scale, cy + (11 - pz) * scale, 10 * scale, 0, Math.PI * 2); miniCtx.fill();
+      // Return Portal (to Sakura Hills)
+      miniCtx.fillStyle = "#ffb3d9";
+      miniCtx.beginPath(); miniCtx.arc(cx + (neonReturnPortalPos.x - px) * scale, cy + (neonReturnPortalPos.z - pz) * scale, 4.0, 0, Math.PI * 2); miniCtx.fill();
+    } else {
+      // Ocean band
+      miniCtx.fillStyle = "#3bc5c7";
+      miniCtx.beginPath();
+      for (let i = 0; i <= 16; i++) {
+        const gz = pz - 28 + i * 3.5;
+        const sx = shorelineX(gz);
+        const mx = cx + (sx - px) * scale;
+        const my = cy + (gz - pz) * scale;
+        if (i === 0) miniCtx.moveTo(mx, my);
+        else miniCtx.lineTo(mx, my);
+      }
+      miniCtx.lineTo(w, h); miniCtx.lineTo(w, 0);
+      miniCtx.closePath(); miniCtx.fill();
+
+      // Cottage icon
+      const cox = cx + (cottage.x - px) * scale;
+      const coz = cy + (cottage.z - pz) * scale;
+      miniCtx.fillStyle = "#8a5a3c";
+      miniCtx.fillRect(cox - 5, coz - 4, 10, 8);
+
+      // Shrine icon
+      const shx = cx + (shrinePos.x - px) * scale;
+      const shz = cy + (shrinePos.z - pz) * scale;
+      miniCtx.fillStyle = "#70f2ff";
+      miniCtx.beginPath();
+      miniCtx.moveTo(shx, shz - 5);
+      miniCtx.lineTo(shx + 4, shz);
+      miniCtx.lineTo(shx, shz + 5);
+      miniCtx.lineTo(shx - 4, shz);
+      miniCtx.closePath(); miniCtx.fill();
+
+      // Windmill icon
+      const wmx = cx + (windmillPos.x - px) * scale;
+      const wmz = cy + (windmillPos.z - pz) * scale;
+      miniCtx.fillStyle = "#e8d8ba";
+      miniCtx.beginPath(); miniCtx.arc(wmx, wmz, 4, 0, Math.PI * 2); miniCtx.fill();
+      // Ocean island icon
+      const isx = cx + (islandPos.x - px) * scale;
+      const isz = cy + (islandPos.z - pz) * scale;
+      miniCtx.fillStyle = "#76c957";
+      miniCtx.beginPath(); miniCtx.arc(isx, isz, 6, 0, Math.PI * 2); miniCtx.fill();
+      // Portal to Sakura Hills Dimension!
+      const ptx = cx + (beachPortalPos.x - px) * scale;
+      const ptz = cy + (beachPortalPos.z - pz) * scale;
+      miniCtx.fillStyle = "#a78bfa";
+      miniCtx.beginPath(); miniCtx.arc(ptx, ptz, 4.5, 0, Math.PI * 2); miniCtx.fill();
+      // Market Stall
+      const mkx = cx + (marketPos.x - px) * scale;
+      const mkz = cy + (marketPos.z - pz) * scale;
+      miniCtx.fillStyle = "#e35f52";
+      miniCtx.fillRect(mkx - 3.5, mkz - 2.5, 7, 5);
+      // Wishing Well
+      const wlx = cx + (wellPos.x - px) * scale;
+      const wlz = cy + (wellPos.z - pz) * scale;
+      miniCtx.fillStyle = "#45d0e6";
+      miniCtx.beginPath(); miniCtx.arc(wlx, wlz, 3, 0, Math.PI * 2); miniCtx.fill();
+      // Campfire dot
+      const cpx = cx + (campPos.x - px) * scale;
+      const cpz = cy + (campPos.z - pz) * scale;
+      miniCtx.fillStyle = "#ff9933";
+      miniCtx.beginPath(); miniCtx.arc(cpx, cpz, 3.2, 0, Math.PI * 2); miniCtx.fill();
+      // Sakura hill accent
+      const skx = cx + (-23.0 - px) * scale;
+      const skz = cy + (-22.0 - pz) * scale;
+      miniCtx.fillStyle = "#ffadc7";
+      miniCtx.beginPath(); miniCtx.arc(skx, skz, 5, 0, Math.PI * 2); miniCtx.fill();
+      // Chest icon
+      if (!chestOpened) {
+        const chx = cx + (chestPos.x - px) * scale;
+        const chz = cy + (chestPos.z - pz) * scale;
+        miniCtx.fillStyle = "#ffd94a";
+        miniCtx.fillRect(chx - 2.5, chz - 2.5, 5, 5);
+      }
+    }
+
+    // Player arrow
+    miniCtx.save();
+    miniCtx.translate(cx, cy);
+    miniCtx.rotate(-player.rotation.y + Math.PI);
+    miniCtx.fillStyle = "#ffffff";
+    miniCtx.beginPath();
+    miniCtx.moveTo(0, -6);
+    miniCtx.lineTo(4.5, 4.5);
+    miniCtx.lineTo(0, 2);
+    miniCtx.lineTo(-4.5, 4.5);
+    miniCtx.closePath();
+    miniCtx.fill();
+    miniCtx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // 14. Resize & Main Loop
+  // ------------------------------------------------------------------
+  function onResize() {
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || window.innerHeight;
+    const isPortrait = h > w * 1.1;
+    camera.fov = isPortrait ? 58 : 50;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+    if (isPortrait && camTargetDist < 6.0) camTargetDist = 6.4;
+  }
+  window.addEventListener("resize", onResize);
+
+  const cdEvadeEl = document.getElementById("cd-evade");
+  const cdSkillEl = document.getElementById("cd-skill");
+  const cdUltEl = document.getElementById("cd-ult");
+  const btnEvadeEl = document.getElementById("btn-evade");
+  const btnSkillEl = document.getElementById("btn-skill");
+  const btnUltEl = document.getElementById("btn-ult");
+  const spBarEl = document.getElementById("sp-bar");
+
+  let rafId = null;
+  let lastT = performance.now();
+
+  function tick(now) {
+    rafId = requestAnimationFrame(tick);
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    const elapsed = now * 0.001;
+
+    // Shaders & world animation
+    skyUniforms.uTime.value = elapsed;
+    waterUniforms.uTime.value = elapsed;
+    grassUniforms.uTime.value = elapsed;
+    crystal.rotation.y = elapsed * 1.4;
+    crystal.position.y = 2.6 + Math.sin(elapsed * 2.2) * 0.22;
+    ringHalo.rotation.z = -elapsed * 0.9;
+    motes.position.y = Math.sin(elapsed * 0.55) * 0.35;
+    motes.position.x = Math.cos(elapsed * 0.32) * 0.55;
+    if (windmillBlades) windmillBlades.rotation.z = -elapsed * 0.55;
+    for (let i = 0; i < seagulls.length; i++) {
+      const b = seagulls[i];
+      const u = b.userData;
+      const a = elapsed * u.spd + u.phase;
+      const nx = u.cx + Math.cos(a) * u.r;
+      const nz = u.cz + Math.sin(a) * u.r;
+      b.position.set(nx, u.h + Math.sin(a * 2.0) * 0.55, nz);
+      b.rotation.y = -a;
+      const flap = Math.sin(elapsed * 6.5 + u.phase) * 0.42;
+      u.wL.rotation.z = flap;
+      u.wR.rotation.z = -flap;
+    }
+    const pArr = sakuraPetals.geometry.attributes.position.array;
+    for (let i = 0; i < pArr.length; i += 3) {
+      pArr[i] += dt * 0.45;
+      pArr[i + 1] -= dt * 0.72;
+      if (pArr[i + 1] < 0.8) {
+        pArr[i + 1] = 8.5 + (i % 3);
+        pArr[i] = -28 + ((i * 7.3) % 18);
+      }
+    }
+    sakuraPetals.geometry.attributes.position.needsUpdate = true;
+    if (campFlameA && campFlameB) {
+      const flick = 0.88 + Math.sin(elapsed * 14) * 0.14 + Math.cos(elapsed * 21) * 0.08;
+      campFlameA.scale.set(1, flick, 1);
+      campFlameB.scale.set(1, 0.82 + Math.cos(elapsed * 17) * 0.18, 1);
+      if (campLight) campLight.intensity = 1.15 + Math.sin(elapsed * 15) * 0.25;
+    }
+
+    // Movement input
+    let ix = state.joyX;
+    let iy = state.joyY;
+    if (keys["KeyA"] || keys["ArrowLeft"]) ix -= 1;
+    if (keys["KeyD"] || keys["ArrowRight"]) ix += 1;
+    if (keys["KeyW"] || keys["ArrowUp"]) iy -= 1;
+    if (keys["KeyS"] || keys["ArrowDown"]) iy += 1;
+    const mag = Math.hypot(ix, iy);
+    if (mag > 1) { ix /= mag; iy /= mag; }
+
+    const speed = state.dashTimer > 0 ? 12.5 : 5.6;
+    const fwdX = -Math.sin(state.camYaw);
+    const fwdZ = -Math.cos(state.camYaw);
+    const rightX = Math.cos(state.camYaw);
+    const rightZ = -Math.sin(state.camYaw);
+
+    const mx = (fwdX * -iy + rightX * ix) * speed;
+    const mz = (fwdZ * -iy + rightZ * ix) * speed;
+
+    if (!isSitting && (mag > 0.08 || state.dashTimer > 0)) {
+      let nextX, nextZ, blocked = false;
+      if (currentDim === "town") {
+        nextX = Math.max(-33, Math.min(33, player.position.x + mx * dt));
+        nextZ = Math.max(-59, Math.min(34, player.position.z + mz * dt));
+        for (let i = 0; i < townCircleColliders.length; i++) {
+          const c = townCircleColliders[i];
+          if (Math.hypot(nextX - c.x, nextZ - c.z) < c.r) { blocked = true; break; }
+        }
+        if (!blocked) {
+          for (let i = 0; i < townBoxes.length; i++) {
+            const b = townBoxes[i];
+            if (nextX >= b.xMin && nextX <= b.xMax && nextZ >= b.zMin && nextZ <= b.zMax) { blocked = true; break; }
+          }
+        }
+      } else {
+        nextX = Math.max(-30, Math.min(10, player.position.x + mx * dt));
+        nextZ = Math.max(-42, Math.min(34, player.position.z + mz * dt));
+        const dxC = nextX - cottage.x, dzC = nextZ - cottage.z;
+        blocked = Math.abs(dxC) < 4.25 && Math.abs(dzC) < 3.35;
+        const onPierXZ = pierBounds && nextX >= pierBounds.xMin && nextX <= pierBounds.xMax &&
+                         nextZ >= pierBounds.zMin && nextZ <= pierBounds.zMax;
+        if (!blocked && !onPierXZ && nextX > shorelineX(nextZ) + 2.8) blocked = true;
+        if (!blocked) {
+          for (let i = 0; i < circleColliders.length; i++) {
+            const c = circleColliders[i];
+            if (Math.hypot(nextX - c.x, nextZ - c.z) < c.r) { blocked = true; break; }
+          }
+        }
+        if (!blocked) {
+          for (let i = 0; i < fenceBoxes.length; i++) {
+            const b = fenceBoxes[i];
+            if (nextX >= b.xMin && nextX <= b.xMax && nextZ >= b.zMin && nextZ <= b.zMax) { blocked = true; break; }
+          }
+        }
+      }
+      if (!blocked) {
+        player.position.x = nextX;
+        player.position.z = nextZ;
+      }
+      if (mag > 0.08) {
+        const targetYaw = Math.atan2(mx, mz);
+        let diff = targetYaw - player.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        player.rotation.y += diff * Math.min(1, dt * 12);
+      }
+    }
+    // Ultra-smooth 34-clip state machine:
+    // - inertia-smoothed speed (smoothMag) + hysteresis (zero flicker!)
+    // - phase-matched locomotion transitions (no foot-snap mid-stride!)
+    // - adaptive dual-clip crossfade (faster for jumps, silkier for walks/idles)
+    smoothMag += (mag - smoothMag) * Math.min(1, dt * 8.5);
+    if (state.grounded && !wasGrounded) landTimer = 0.30;
+    wasGrounded = state.grounded;
+    if (landTimer > 0) landTimer -= dt;
+    if (waveTimer > 0) waveTimer -= dt;
+
+    // Nearest seat check (shows "Duduk" button when close, "Berdiri" while sitting!)
+    if (!isSitting) {
+      let best = null, bestD = 2.4;
+      for (let i = 0; i < sitSpots.length; i++) {
+        const sp = sitSpots[i];
+        if (sp.dim !== currentDim) continue;
+        const d = Math.hypot(player.position.x - sp.x, player.position.z - sp.z);
+        if (d < bestD) { bestD = d; best = sp; }
+      }
+      nearestSeat = best;
+      if (nearestSeat) {
+        sitBtn.textContent = "🪑 Duduk";
+        sitBtn.classList.add("show");
+      } else {
+        sitBtn.classList.remove("show");
+      }
+    } else if (activeSeat) {
+      player.position.set(activeSeat.x, activeSeat.y, activeSeat.z);
+      player.rotation.y = activeSeat.yaw;
+      sitBtn.textContent = "🧍 Berdiri";
+      sitBtn.classList.add("show");
+    }
+
+    let targetClip = idlePool[idleIdx];
+    if (isSitting) {
+      if (sitTransitionTimer > 0) { sitTransitionTimer -= dt; targetClip = "Sit Down"; }
+      else targetClip = "Sitting Idle";
+      idleCycleTimer = 0;
+    } else if (sitTransitionTimer < 0) {
+      sitTransitionTimer += dt;
+      if (sitTransitionTimer > 0) sitTransitionTimer = 0;
+      targetClip = "Stand Up";
+      idleCycleTimer = 0;
+    } else if (!state.grounded) {
+      if (state.velY > 0.25) targetClip = smoothMag > 0.25 ? "Running Jump" : "Jump In Place";
+      else targetClip = "Fall Loop";
+      idleCycleTimer = 0;
+    } else if (landTimer > 0 && smoothMag < 0.16) {
+      targetClip = "Land";
+      idleCycleTimer = 0;
+    } else if (state.dashTimer > 0) {
+      targetClip = "Sprint";
+      idleCycleTimer = 0;
+    } else if (smoothMag > (curAnimName === "Run" ? 0.70 : 0.78)) {
+      targetClip = "Run";
+      idleCycleTimer = 0;
+    } else if (smoothMag > (curAnimName === "Jog" ? 0.46 : 0.54)) {
+      targetClip = "Jog";
+      idleCycleTimer = 0;
+    } else if (smoothMag > (curAnimName === "Walk" ? 0.22 : 0.29)) {
+      targetClip = "Walk";
+      idleCycleTimer = 0;
+    } else if (smoothMag > (curAnimName === "Slow Walk" ? 0.05 : 0.09)) {
+      targetClip = "Slow Walk";
+      idleCycleTimer = 0;
+    } else if (waveTimer > 0) {
+      targetClip = gesturePool[gestureIdx];
+      idleCycleTimer = 0;
+    } else {
+      idleCycleTimer += dt;
+      if (idleCycleTimer > 6.5) {
+        idleCycleTimer = 0;
+        idleIdx = (idleIdx + 1) % idlePool.length;
+      }
+      targetClip = idlePool[idleIdx];
+    }
+
+    if (targetClip !== curAnimName && ANIME_ANIMS[targetClip]) {
+      const oldDur = (ANIME_ANIMS[curAnimName] && ANIME_ANIMS[curAnimName].dur) || 1.0;
+      const newDur = ANIME_ANIMS[targetClip].dur || 1.0;
+      const oldPhase = (animTime / oldDur) % 1.0;
+      const bothLoco = !!(LOCO_CLIPS[curAnimName] && LOCO_CLIPS[targetClip]);
+      prevAnimName = curAnimName;
+      prevAnimTime = animTime;
+      curAnimName = targetClip;
+      // Preserve normalized stride phase between Walk/Jog/Run/Sprint so feet NEVER snap!
+      animTime = bothLoco ? (oldPhase * newDur) : 0;
+      crossfade = 0.0;
+      // Adaptive crossfade duration: snappy for jumps/landings, silky for locomotion & idles!
+      if (targetClip === "Jump In Place" || targetClip === "Running Jump" || targetClip === "Land") {
+        cfSpeed = 7.2;  // ~0.14s snappy
+      } else if (bothLoco) {
+        cfSpeed = 3.8;  // ~0.26s silky stride match
+      } else {
+        cfSpeed = 3.3;  // ~0.30s soft natural transition
+      }
+    }
+    const clipObj = ANIME_ANIMS[curAnimName];
+    const prevObj = ANIME_ANIMS[prevAnimName];
+    if (glbLoaded && clipObj) {
+      const dur = clipObj.dur || 1.0;
+      const speedMul = (curAnimName === "Sprint") ? 1.25 : ((curAnimName === "Run") ? 1.12 : 1.0);
+      animTime = (animTime + dt * speedMul) % dur;
+      if (prevObj) prevAnimTime = (prevAnimTime + dt) % (prevObj.dur || 1.0);
+      crossfade = Math.min(1.0, crossfade + dt * cfSpeed);
+      const smoothCF = crossfade * crossfade * (3 - 2 * crossfade);
+
+      for (const bName in clipObj.tracks) {
+        const bone = kBones[bName];
+        const rest = kRest[bName];
+        const wr = kWorldRest[bName];
+        const wri = kWorldRestInv[bName];
+        if (!bone || !rest || !wr || !wri) continue;
+        const arr = clipObj.tracks[bName];
+        const nF = arr.length / 4;
+        const fPos = (animTime / dur) * (nF - 1);
+        const f0 = Math.floor(fPos);
+        const f1 = Math.min(nF - 1, f0 + 1);
+        const u = fPos - f0;
+        _animQ.set(arr[f0*4], arr[f0*4+1], arr[f0*4+2], arr[f0*4+3]);
+        _animQ2.set(arr[f1*4], arr[f1*4+1], arr[f1*4+2], arr[f1*4+3]);
+        _animQ.slerp(_animQ2, u);
+        if (smoothCF < 0.999 && prevObj && prevObj.tracks[bName]) {
+          const pArr = prevObj.tracks[bName];
+          const pDur = prevObj.dur || 1.0;
+          const pNF = pArr.length / 4;
+          const pfPos = (prevAnimTime / pDur) * (pNF - 1);
+          const pf0 = Math.floor(pfPos);
+          const pf1 = Math.min(pNF - 1, pf0 + 1);
+          const pu = pfPos - pf0;
+          _animQPrev.set(pArr[pf0*4], pArr[pf0*4+1], pArr[pf0*4+2], pArr[pf0*4+3]);
+          _animQPrev2.set(pArr[pf1*4], pArr[pf1*4+1], pArr[pf1*4+2], pArr[pf1*4+3]);
+          _animQPrev.slerp(_animQPrev2, pu);
+          _animQPrev.slerp(_animQ, smoothCF);
+          _animQ.copy(_animQPrev);
+        }
+        // Conjugate Mixamo identity-rest rotation into anime girl's exact bone rest basis
+        _animTmp.copy(rest).multiply(wri).multiply(_animQ).multiply(wr);
+        bone.quaternion.slerp(_animTmp, Math.min(1, dt * 14));
+      }
+    }
+
+    // Attack gesture trigger
+    if (state.slashTimer > 0) { state.slashTimer -= dt; if (waveTimer <= 0.05) { gestureIdx = (gestureIdx + 1) % gesturePool.length; waveTimer = 1.6; } }
+
+    // Vertical gravity & ground clamping
+    let groundY;
+    if (isSitting && activeSeat) {
+      groundY = activeSeat.y;
+    } else if (currentDim === "neon") {
+      groundY = NEON_ROAD_Y;
+    } else if (currentDim === "town") {
+      groundY = TOWN_ROAD_Y;
+    } else {
+      groundY = Math.max(-0.08, getTerrainHeight(player.position.x, player.position.z));
+      if (pierBounds &&
+          player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
+          player.position.z >= pierBounds.zMin && player.position.z <= pierBounds.zMax) {
+        groundY = Math.max(groundY, pierBounds.yTop);
+      }
+    }
+    if (!state.grounded) {
+      state.velY -= 19.5 * dt;
+      player.position.y += state.velY * dt;
+      if (player.position.y <= groundY) {
+        player.position.y = groundY;
+        state.velY = 0;
+        state.grounded = true;
+      }
+    } else {
+      player.position.y += (groundY - player.position.y) * Math.min(1, dt * 18);
+    }
+
+    // Cooldowns & stamina regen
+    state.stamina = Math.min(100, state.stamina + dt * 18);
+    spBarEl.style.width = state.stamina + "%";
+    if (state.dashTimer > 0) state.dashTimer = Math.max(0, state.dashTimer - dt);
+
+    const updateCd = (val, btn, el) => {
+      if (val > 0) {
+        btn.classList.add("cooling");
+        el.textContent = val.toFixed(1);
+      } else {
+        btn.classList.remove("cooling");
+        el.textContent = "";
+      }
+    };
+    state.cdEvade = Math.max(0, state.cdEvade - dt);
+    state.cdSkill = Math.max(0, state.cdSkill - dt);
+    state.cdUlt = Math.max(0, state.cdUlt - dt);
+    updateCd(state.cdEvade, btnEvadeEl, cdEvadeEl);
+    updateCd(state.cdSkill, btnSkillEl, cdSkillEl);
+    updateCd(state.cdUlt, btnUltEl, cdUltEl);
+
+    // Dimension portal rings & town petal animation
+    if (portalCooldown > 0) portalCooldown -= dt;
+    // Dynamic rain animation following player (zero allocations!)
+    if (rainLines.visible) {
+      const rArr = rainGeo.attributes.position.array;
+      const px = player.position.x, py = player.position.y, pz = player.position.z;
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        let oy = rainOffsets[i * 3 + 1] - dt * 19.5;
+        if (oy < -0.5) oy += 18.5;
+        rainOffsets[i * 3 + 1] = oy;
+        const rx = px + rainOffsets[i * 3];
+        const ry = py + oy;
+        const rz = pz + rainOffsets[i * 3 + 2];
+        const b = i * 6;
+        rArr[b] = rx; rArr[b + 1] = ry; rArr[b + 2] = rz;
+        rArr[b + 3] = rx - 0.18; rArr[b + 4] = ry - 0.85; rArr[b + 5] = rz;
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+    }
+    // Night fireflies (auto-appear when timeIdx === 2 Malam or in Neon twilight!)
+    const wantFlies = (timeIdx === 2 || currentDim === "neon");
+    starField.visible = wantFlies;
+    if (wantFlies) {
+      starMat.opacity = 0.72 + Math.sin(elapsed * 1.9) * 0.18;
+      fireflies.visible = true;
+      flyMat.opacity = 0.55 + Math.sin(elapsed * 2.4) * 0.25;
+      const fArr = flyGeo.attributes.position.array;
+      const px = player.position.x, py = player.position.y, pz = player.position.z;
+      for (let i = 0; i < FLY_COUNT; i++) {
+        const fs = flySeed[i];
+        fArr[i * 3] = px + fs.ox + Math.sin(elapsed * fs.sp + fs.ph) * 1.4;
+        fArr[i * 3 + 1] = py + fs.oy + Math.sin(elapsed * (fs.sp * 1.2) + fs.ph * 1.7) * 0.55;
+        fArr[i * 3 + 2] = pz + fs.oz + Math.cos(elapsed * fs.sp + fs.ph) * 1.4;
+      }
+      flyGeo.attributes.position.needsUpdate = true;
+    } else if (fireflies.visible) {
+      fireflies.visible = false;
+    }
+
+    const haloPulse = 0.46 + Math.sin(elapsed * 2.8) * 0.14;
+    for (let hi = 0; hi < portalHalos.length; hi++) portalHalos[hi].material.opacity = haloPulse;
+    if (beachPortalRing && beachWorld.visible) beachPortalRing.rotation.z += dt * 1.4;
+    if (townPortalRing && townWorld.visible) townPortalRing.rotation.z += dt * 1.4;
+    if (townPetals && townWorld.visible) {
+      const pData = townPetals.userData.pData;
+      // reuse shared _particleDummy
+      for (let i = 0; i < pData.length; i++) {
+        const p = pData[i];
+        p.y -= p.sp * dt;
+        p.x += Math.sin(elapsed * 0.9 + p.ph) * 0.45 * dt;
+        if (p.y < 0.15) p.y = 9.5 + Math.random() * 1.5;
+        _particleDummy.position.set(p.x, p.y, p.z);
+        _particleDummy.rotation.set(elapsed * 1.2 + p.ph, elapsed * 0.8, p.ph);
+        _particleDummy.updateMatrix();
+        townPetals.setMatrixAt(i, _particleDummy.matrix);
+      }
+      townPetals.instanceMatrix.needsUpdate = true;
+    }
+    if (townToNeonRing && townWorld.visible) townToNeonRing.rotation.z -= dt * 1.6;
+    if (neonReturnRing && neonWorld.visible) neonReturnRing.rotation.z += dt * 1.5;
+    if (neonHoloRing && neonWorld.visible) {
+      neonHoloRing.rotation.x += dt * 0.9;
+      neonHoloRing.rotation.y += dt * 1.3;
+    }
+    if (neonMotes && neonWorld.visible) {
+      const mData = neonMotes.userData.mData;
+      // reuse shared _particleDummy
+      for (let i = 0; i < mData.length; i++) {
+        const m = mData[i];
+        m.y += m.sp * dt;
+        if (m.y > 16.0) m.y = 1.2;
+        _particleDummy.position.set(m.x + Math.sin(elapsed * 0.7 + m.ph) * 0.4, m.y, m.z);
+        _particleDummy.rotation.set(elapsed + m.ph, elapsed * 0.6, 0);
+        _particleDummy.updateMatrix();
+        neonMotes.setMatrixAt(i, _particleDummy.matrix);
+      }
+      neonMotes.instanceMatrix.needsUpdate = true;
+    }
+    if (currentDim === "beach" && portalCooldown <= 0 &&
+        Math.hypot(player.position.x - beachPortalPos.x, player.position.z - beachPortalPos.z) < 2.2) {
+      switchDimension("town");
+    } else if (currentDim === "town" && portalCooldown <= 0 &&
+        Math.hypot(player.position.x - townPortalPos.x, player.position.z - townPortalPos.z) < 2.2) {
+      switchDimension("beach");
+    } else if (currentDim === "town" && portalCooldown <= 0 &&
+        Math.hypot(player.position.x - townToNeonPortalPos.x, player.position.z - townToNeonPortalPos.z) < 2.4) {
+      switchDimension("neon");
+    } else if (currentDim === "neon" && portalCooldown <= 0 &&
+        Math.hypot(player.position.x - neonReturnPortalPos.x, player.position.z - neonReturnPortalPos.z) < 2.4) {
+      switchDimension("town");
+    } else if (currentDim === "neon" && elapsed - neonPlazaUsedAt > 8 &&
+        Math.hypot(player.position.x - neonPlazaPos.x, player.position.z - neonPlazaPos.z) < 3.4) {
+      neonPlazaUsedAt = elapsed;
+      state.stamina = 100;
+      spawnRing(0x38f2ff, 4.2, 0.65, 0.3);
+      sfxChime();
+      showToast("Inti Hologram Neon! Stamina penuh!");
+    }
+    if (currentDim === "town" && elapsed - townWellUsedAt > 8 &&
+        Math.hypot(player.position.x - townFountainPos.x, player.position.z - townFountainPos.z) < 3.4) {
+      townWellUsedAt = elapsed;
+      state.stamina = 100;
+      spawnRing(0x62e6ff, 4.0, 0.65, 0.3);
+      sfxChime();
+      showToast("Air mancur Sakura Hills! Stamina penuh!");
+    }
+
+    // Quest landmark checks (beach dimension only!)
+    if (currentDim === "beach") {
+    if (!state.visitedCottage && Math.hypot(player.position.x - cottage.x, player.position.z - cottage.z) < 6.8) {
+      state.visitedCottage = true;
+      document.getElementById("q1").classList.add("quest-done");
+      sfxChime();
+      showToast("Cottage Pantai ditemukan!");
+    }
+    if (elapsed - wellUsedAt > 8 && Math.hypot(player.position.x - wellPos.x, player.position.z - wellPos.z) < 2.1) {
+      wellUsedAt = elapsed;
+      state.stamina = 100;
+      spawnRing(0x62e6ff, 3.2, 0.6, 0.25);
+      sfxChime();
+      showToast("Air sumur segar! Stamina penuh!");
+    }
+    if (!chestOpened && Math.hypot(player.position.x - chestPos.x, player.position.z - chestPos.z) < 2.2) {
+      chestOpened = true;
+      chestGroup.scale.set(1.06, 0.72, 1.06);
+      spawnRing(0xffe066, 3.6, 0.65, 0.3);
+      sfxChime();
+      showToast("Peti harta terbuka! +100 Primogems");
+    }
+    if (!state.visitedShrine && Math.hypot(player.position.x - shrinePos.x, player.position.z - shrinePos.z) < 3.2) {
+      state.visitedShrine = true;
+      document.getElementById("q2").classList.add("quest-done");
+      state.cdUlt = 0; state.cdSkill = 0; state.stamina = 100;
+      spawnRing(0x70f2ff, 5.2, 0.7, 0.35);
+      sfxChime();
+      showToast("Energi Shrine pulih penuh!");
+    }
+    }
+
+    // Update VFX
+    for (let i = vfxList.length - 1; i >= 0; i--) {
+      const v = vfxList[i];
+      v.t += dt;
+      const p = v.t / v.dur;
+      if (p >= 1) {
+        scene.remove(v.mesh);
+        v.mesh.geometry.dispose();
+        v.mesh.material.dispose();
+        vfxList.splice(i, 1);
+      } else {
+        const s = 1 + (v.maxScale - 1) * (1 - Math.pow(1 - p, 2));
+        v.mesh.scale.setScalar(s);
+        v.mesh.material.opacity = (1 - p) * 0.9;
+      }
+    }
+
+    // Silky-smooth Genshin-style orbit camera centered directly on Klee!
+    const camLerp = Math.min(1, dt * 12);
+    state.camYaw += (camTargetYaw - state.camYaw) * camLerp;
+    state.camPitch += (camTargetPitch - state.camPitch) * camLerp;
+    state.camDist += (camTargetDist - state.camDist) * camLerp;
+
+    const pivotX = player.position.x;
+    const pivotY = player.position.y + 0.92;
+    const pivotZ = player.position.z;
+    const camX = pivotX + Math.sin(state.camYaw) * Math.cos(state.camPitch) * state.camDist;
+    let camY = pivotY + Math.sin(state.camPitch) * state.camDist;
+    const camZ = pivotZ + Math.cos(state.camYaw) * Math.cos(state.camPitch) * state.camDist;
+    // Prevent camera from dipping below sand, hills, or ocean surface
+    const minCamY = (currentDim === 'neon' ? NEON_ROAD_Y : (currentDim === 'town' ? TOWN_ROAD_Y : Math.max(0.18, getTerrainHeight(camX, camZ)))) + 0.45;
+    if (camY < minCamY) camY = minCamY;
+    camera.position.set(camX, camY, camZ);
+    camera.lookAt(pivotX, pivotY, pivotZ);
+
+    // Keep shadow camera centered on player
+    sunLight.position.set(player.position.x + 26, player.position.y + 34, player.position.z + 16);
+    sunLight.target.position.copy(player.position);
+    sunLight.target.updateMatrixWorld();
+
+    // Update minimap & render
+    drawMinimap();
+    renderer.render(scene, camera);
+  }
+
+  window.onload = function () {
+    onResize();
+    applyTimePreset(0);
+    showToast("Selamat datang di Sunny Shore!");
+    if (rafId) cancelAnimationFrame(rafId);
+    lastT = performance.now();
+    rafId = requestAnimationFrame(tick);
+  };
+
+  // ------------------------------------------------------------------
+  // Sunny Shore Spawn Scenic Enrichment (vivid flowers, stone path,
+  // warm paper lanterns & wooden directional signpost — Helio G88 safe!)
+  // ------------------------------------------------------------------
+  (function buildSpawnScenery() {
+    const _d = new THREE.Object3D();
+    const _c = new THREE.Color();
+
+    // 1. Vivid Instanced Wildflower Beds framing spawn, cottage & portal path (1 draw call!)
+    const flowerPalette = [0xf43f8e, 0xfacc15, 0xfb7185, 0x38bdf8, 0xa855f7, 0xf97316];
+    const flowerCoords = [];
+    for (let i = 0; i < 64; i++) {
+      const ang = (i / 64) * Math.PI * 2;
+      const ring = (i % 2 === 0) ? (3.8 + (i % 5) * 0.65) : (8.0 + (i % 7) * 0.85);
+      const fx = Math.cos(ang) * ring * 1.15 - 2.0;
+      const fz = Math.sin(ang) * ring * 0.82 - 1.5;
+      // Keep well clear of spawn walk path & water edge
+      if (fx > 6.5 || Math.hypot(fx, fz) < 2.6) continue;
+      flowerCoords.push({ x: fx, z: fz, col: flowerPalette[i % flowerPalette.length], sc: 0.78 + (i % 4) * 0.14 });
+    }
+    const flGeo = new THREE.DodecahedronGeometry(0.16, 0);
+    const flMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const flMesh = new THREE.InstancedMesh(flGeo, flMat, flowerCoords.length);
+    flowerCoords.forEach(function (fc, idx) {
+      const fy = getTerrainHeight(fc.x, fc.z);
+      _d.position.set(fc.x, fy + 0.14, fc.z);
+      _d.rotation.set(idx * 0.4, idx * 0.8, 0);
+      _d.scale.set(fc.sc * 1.15, fc.sc * 0.85, fc.sc * 1.15);
+      _d.updateMatrix();
+      flMesh.setMatrixAt(idx, _d.matrix);
+      _c.setHex(fc.col);
+      flMesh.setColorAt(idx, _c);
+    });
+    if (flMesh.instanceColor) flMesh.instanceColor.needsUpdate = true;
+    beachWorld.add(flMesh);
+
+    // 2. Warm Paper Lantern Posts flanking spawn approach toward cottage & portal
+    const lPostCoords = [
+      { x: -3.2, z: 2.2 },
+      { x: -7.8, z: -0.4 },
+      { x: -13.5, z: -1.1 },
+      { x: 2.6, z: -2.8 }
+    ];
+    const postMatS = new THREE.MeshLambertMaterial({ color: 0x5c3c28 });
+    const lanMatS = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+    lPostCoords.forEach(function (lp) {
+      const ly = getTerrainHeight(lp.x, lp.z);
+      const grp = new THREE.Group();
+      grp.position.set(lp.x, ly, lp.z);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.35, 6), postMatS);
+      pole.position.y = 1.17; pole.castShadow = true; grp.add(pole);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.07), postMatS);
+      arm.position.set(0.22, 2.28, 0); grp.add(arm);
+      const lan = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), lanMatS);
+      lan.scale.set(0.9, 1.25, 0.9);
+      lan.position.set(0.42, 2.02, 0); grp.add(lan);
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glowWarmTex, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false
+      }));
+      halo.position.set(0.42, 2.02, 0);
+      halo.scale.set(1.6, 1.6, 1);
+      grp.add(halo);
+      beachWorld.add(grp);
+    });
+
+    // 3. Wooden Directional Signpost near spawn pointing to Sakura Hills Portal
+    const spX = -3.8, spZ = -0.2;
+    const spY = getTerrainHeight(spX, spZ);
+    const signGrp = new THREE.Group();
+    signGrp.position.set(spX, spY, spZ);
+    const sPole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.0, 6), postMatS);
+    sPole.position.y = 1.0; sPole.castShadow = true; signGrp.add(sPole);
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.28, 0.08), new THREE.MeshLambertMaterial({ color: 0xf43f8e }));
+    b1.position.set(-0.42, 1.62, 0.05); b1.rotation.y = 0.08; signGrp.add(b1);
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.26, 0.08), new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }));
+    b2.position.set(0.38, 1.28, 0.05); b2.rotation.y = -0.1; signGrp.add(b2);
+    beachWorld.add(signGrp);
+  })();
+
+  // ------------------------------------------------------------------
+  // World Teleport Menu wiring (Beach / Sakura Hills / Neon Skyline)
+  // ------------------------------------------------------------------
+  (function initWorldMenu() {
+    const btnWorld = document.getElementById("btn-world");
+    const popup = document.getElementById("dim-popup");
+    if (!btnWorld || !popup) return;
+    const items = popup.querySelectorAll(".dim-item");
+    function syncActive() {
+      items.forEach(function (it) {
+        it.classList.toggle("active", it.getAttribute("data-dim") === currentDim);
+      });
+    }
+    btnWorld.addEventListener("click", function (e) {
+      e.stopPropagation();
+      syncActive();
+      popup.classList.toggle("open");
+    });
+    items.forEach(function (it) {
+      it.addEventListener("click", function (e) {
+        e.stopPropagation();
+        const target = it.getAttribute("data-dim");
+        popup.classList.remove("open");
+        if (target && target !== currentDim) {
+          switchDimension(target);
+        }
+      });
+    });
+    document.addEventListener("click", function () {
+      popup.classList.remove("open");
+    });
+  })();
+
+})();
