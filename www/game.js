@@ -2475,8 +2475,8 @@
         fg.scale.setScalar(sc);
         fg.position.set(
           -rawCenter.x * sc,
-          -rawBox.min.y * sc - 0.15,
-          -rawCenter.z * sc - 42.0
+          -rawBox.min.y * sc - 3.65, // bury thick dark foundation plinth cleanly below grid ground!
+          -rawCenter.z * sc - 48.0
         );
         fg.traverse(function (o) {
           if (o.isMesh) {
@@ -2494,7 +2494,7 @@
                     if (m.emissive) m.emissive.setHex(0xffffff);
                     if ("emissiveIntensity" in m) m.emissiveIntensity = 0.65;
                   } else {
-                    if (m.color) m.color.setHex(0x1e293b);
+                    if (m.color) m.color.setHex(0x334155);
                     if (m.emissive) m.emissive.setHex(0x000000);
                   }
                 } else {
@@ -3108,17 +3108,24 @@
             if (o.skeleton && o.skeleton.bones) _hkBones = Math.max(_hkBones, o.skeleton.bones.length);
           }
         });
-        if (_hkMeshes > 0) {
-          while (charRoot.children.length > 0) charRoot.remove(charRoot.children[0]);
-          charRoot.add(model);
-        } else {
-          showToast("Model HIKARI kosong (0 mesh)");
+        window._hkFallbackGroup = window._hkFallbackGroup || new THREE.Group();
+        if (window._hkFallbackGroup.children.length === 0) {
+          while (charRoot.children.length > 0) window._hkFallbackGroup.add(charRoot.children[0]);
+          charRoot.add(window._hkFallbackGroup);
         }
-        glbLoaded = true;
+        window._hkGlbModel = model;
+        window._hkUseGlb = false; // Default to 100% visible procedural anime HIKARI on Mali-G52!
+        model.visible = false;
+        if (_hkMeshes > 0) {
+          charRoot.add(model);
+          glbLoaded = true;
+        }
         const _glErr = renderer.getContext ? renderer.getContext().getError() : -1;
-        showToast("HIKARI aktif (" + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
+        const _dbgEl = document.getElementById("hk-dbg");
+        if (_dbgEl) _dbgEl.textContent = "GLB: " + _hkMeshes + "m " + _hkBones + "t err:" + _glErr;
+        showToast("HIKARI siap! (Ganti ke GLB di menu Dunia)");
       }, undefined, function (err) {
-        console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err));
+        console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err)); const _de = document.getElementById("hk-dbg"); if (_de) _de.textContent = "GLB ERR: " + (err && err.message ? err.message : err);
       });
     } catch (e) {
       console.warn("Anime GLB load error:", e); showToast("Error HIKARI: " + (e && e.message ? e.message : e));
@@ -3821,7 +3828,22 @@
     }
     const clipObj = ANIME_ANIMS[curAnimName];
     const prevObj = ANIME_ANIMS[prevAnimName];
-    if (glbLoaded && clipObj) {
+    if (!window._hkUseGlb) {
+      const _spd = Math.min(1, smoothMag);
+      const _cyc = elapsed * (isSitting ? 1.5 : (_spd > 0.6 ? 11.0 : 7.0));
+      if (isSitting) {
+        if (legL) legL.rotation.x = -1.35;
+        if (legR) legR.rotation.x = -1.35;
+        if (armL) armL.rotation.x = -0.35;
+        if (armR) armR.rotation.x = -0.35;
+      } else {
+        if (legL) legL.rotation.x = Math.sin(_cyc) * 0.65 * _spd;
+        if (legR) legR.rotation.x = -Math.sin(_cyc) * 0.65 * _spd;
+        if (armL) armL.rotation.x = -Math.sin(_cyc) * 0.55 * _spd;
+        if (armR) armR.rotation.x = Math.sin(_cyc) * 0.55 * _spd;
+      }
+      if (head) head.rotation.y = Math.sin(elapsed * 1.4) * 0.08;
+    } else if (glbLoaded && clipObj) {
       const dur = clipObj.dur || 1.0;
       const speedMul = (curAnimName === "Sprint") ? 1.25 : ((curAnimName === "Run") ? 1.12 : 1.0);
       animTime = (animTime + dt * speedMul) % dur;
@@ -4259,7 +4281,22 @@
         }
       });
     });
-    document.addEventListener("click", function () {
+    const btnChar = document.getElementById("btn-char-mode");
+    if (btnChar) {
+      btnChar.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (!window._hkGlbModel || !window._hkFallbackGroup) {
+          showToast("Model GLB belum selesai dimuat");
+          return;
+        }
+        window._hkUseGlb = !window._hkUseGlb;
+        window._hkGlbModel.visible = window._hkUseGlb;
+        window._hkFallbackGroup.visible = !window._hkUseGlb;
+        btnChar.textContent = window._hkUseGlb ? "🧍 Karakter: GLB 3D" : "🧍 Karakter: Anime Ringan";
+        showToast(window._hkUseGlb ? "Mode GLB 3D aktif" : "Mode Anime Ringan aktif");
+      });
+    }
+        document.addEventListener("click", function () {
       popup.classList.remove("open");
     });
   })();
