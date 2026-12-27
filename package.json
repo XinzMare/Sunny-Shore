@@ -2,13 +2,14 @@
   "name": "sunny-shore-3d",
   "version": "1.0.0",
   "private": true,
-  "description": "Sunny Shore 3D — 3-Dimension Anime Browser Game",
+  "description": "Sunny Shore 3D \u2014 3-Dimension Anime Browser Game",
   "scripts": {
     "build": "echo 'Static HTML ready in www/'"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
-    "@capacitor/core": "^6.2.0"
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/app": "^6.2.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.0"

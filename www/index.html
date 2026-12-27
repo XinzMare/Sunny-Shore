@@ -893,6 +893,10 @@
             <div class="bar-bg bar-sp-bg"><div class="bar-sp" id="sp-bar"></div></div>
           </div>
         </div>
+        <div class="quest-box">
+          <div id="q1">🏠 Temukan Cottage Pantai</div>
+          <div id="q2">⛩️ Kunjungi Shrine Sakura</div>
+        </div>
       </div>
     </div>
 
@@ -1193,6 +1197,12 @@
       );
       document.getElementById("mm-exit-no").addEventListener("click", closeModal);
       document.getElementById("mm-exit-yes").addEventListener("click", function () {
+        try {
+          if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
+            window.Capacitor.Plugins.App.exitApp();
+            return;
+          }
+        } catch (e) {}
         try { window.close(); } catch (e) {}
         modalBody.innerHTML = '<p style="margin:0;">' + T[lang].exitFallback + '</p>';
       });

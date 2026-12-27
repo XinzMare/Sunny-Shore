@@ -4553,6 +4553,7 @@
     }
   }
   function doAttack() {
+    if (isSitting) return;
     // Kombo 3 pukulan: kanan, kiri, putaran penuh
     act.combo = act.comboWindow > 0 ? (act.combo + 1) % 3 : 0;
     act.comboWindow = 0.85;
@@ -4575,6 +4576,7 @@
     sfxSlash();
   }
   function doEvade() {
+    if (isSitting) return;
     if (state.cdEvade > 0 || state.stamina < 20) return;
     state.stamina -= 20;
     state.cdEvade = 0.9;
@@ -4585,6 +4587,7 @@
     sfxDash();
   }
   function doSkill() {
+    if (isSitting) return;
     if (state.cdSkill > 0) return;
     state.cdSkill = 3.0;
     act.kind = "skill"; act.t = 0; act.dur = 0.62;
@@ -4598,6 +4601,7 @@
     showToast("💣 Jumpy Dumpty!");
   }
   function doUlt() {
+    if (isSitting) return;
     if (state.cdUlt > 0) return;
     state.cdUlt = 6.0;
     act.kind = "ult"; act.t = 0; act.dur = 1.15;
@@ -5469,6 +5473,10 @@
     if (state.slashTimer > 0) state.slashTimer -= dt;
     if (act.comboWindow > 0) act.comboWindow -= dt;
     // Animasi aksi lincah: ayunan lengan besar, putaran badan, lompatan
+    if (act.kind !== "atk2" && act.kind !== "ult" && charRoot.rotation.y !== 0) {
+      charRoot.rotation.y *= Math.max(0, 1 - dt * 14);
+      if (Math.abs(charRoot.rotation.y) < 0.01) charRoot.rotation.y = 0;
+    }
     if (act.kind && kleeBones.armR) {
       act.t += dt;
       const k = Math.min(1, act.t / act.dur);
