@@ -3363,6 +3363,10 @@
   let kleeStopTimer = 0;
   let kleeWasMoving = 0; // 0 diam, 1 jalan, 2 lari
   let smoothMag = 0.0;
+  let velX = 0, velZ = 0;          // kecepatan nyata (m/s), dihaluskan
+  let actualSpeed = 0;             // besar kecepatan untuk animasi
+  let leanFwd = 0, leanSide = 0;   // condong badan ala Genshin
+  let prevYaw = 0;
   // Lapisan ayunan lengan prosedural di atas klip GLB: klip aslinya
   // lengannya lurus kaku seperti tegang, jadi ditambah ayunan,
   // tekukan siku rileks, dan napas idle yang halus.
@@ -3389,6 +3393,11 @@
     const next = kleeActions[name];
     const prev = kleeActions[kleeCurAnim];
     next.reset();
+    // Samakan fase langkah supaya kaki tidak "melompat" saat ganti klip
+    if (prev && ((kleeCurAnim === "Jalan" && name === "Lari") || (kleeCurAnim === "Lari" && name === "Jalan"))) {
+      const pd = prev.getClip().duration, nd = next.getClip().duration;
+      if (pd > 0 && nd > 0) next.time = (prev.time % pd) / pd * nd;
+    }
     next.enabled = true;
     next.setEffectiveTimeScale(1);
     next.setEffectiveWeight(1);
@@ -4163,16 +4172,37 @@
     if (mag > 0.001) { ix /= mag; iy /= mag; }
     const magClamped = Math.min(1, mag);
 
-    const speed = state.dashTimer > 0 ? 12.5 : (2.0 + 3.6 * magClamped);
+    // Kecepatan target ala Genshin: jalan pelan -> lari, dash = sprint
+    const speed = state.dashTimer > 0 ? 10.5 : (magClamped < 0.55
+      ? 1.5 + 2.6 * magClamped
+      : 2.93 + 3.1 * (magClamped - 0.55) / 0.45);
     const fwdX = -Math.sin(state.camYaw);
     const fwdZ = -Math.cos(state.camYaw);
     const rightX = Math.cos(state.camYaw);
     const rightZ = -Math.sin(state.camYaw);
 
-    const mx = (fwdX * -iy + rightX * ix) * speed;
-    const mz = (fwdZ * -iy + rightZ * ix) * speed;
-
+    let tx = 0, tz = 0;
     if (!isSitting && (mag > 0.08 || state.dashTimer > 0)) {
+      if (mag > 0.08) {
+        tx = (fwdX * -iy + rightX * ix) * speed;
+        tz = (fwdZ * -iy + rightZ * ix) * speed;
+      } else {
+        // Dash tanpa input: meluncur ke arah hadap
+        tx = Math.sin(player.rotation.y) * speed;
+        tz = Math.cos(player.rotation.y) * speed;
+      }
+    }
+    // Akselerasi cepat tapi tidak instan; berhenti dengan selip pendek.
+    // Di udara kontrol lebih lemah (momentum terjaga) seperti Genshin.
+    const accel = state.dashTimer > 0 ? 14 : (!state.grounded ? 3.2 : (mag > 0.08 ? 9.5 : 7.5));
+    const blend = 1 - Math.exp(-accel * dt);
+    velX += (tx - velX) * blend;
+    velZ += (tz - velZ) * blend;
+    if (Math.hypot(velX, velZ) < 0.02 && mag <= 0.08) { velX = 0; velZ = 0; }
+    actualSpeed = Math.hypot(velX, velZ);
+    const mx = velX, mz = velZ;
+
+    if (!isSitting && actualSpeed > 0.01) {
       let nextX, nextZ, blocked = false;
       if (currentDim === "park") {
         nextX = Math.max(-32, Math.min(32, player.position.x + mx * dt));
@@ -4234,11 +4264,13 @@
         player.position.z = nextZ;
       }
       if (mag > 0.08) {
-        const targetYaw = Math.atan2(mx, mz);
+        const targetYaw = Math.atan2(tx, tz);
         let diff = targetYaw - player.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        player.rotation.y += diff * Math.min(1, dt * 12);
+        // Putar cepat saat diam/pelan, sedikit lebih berat saat sprint
+        const turnRate = state.dashTimer > 0 ? 7.5 : 11;
+        player.rotation.y += diff * (1 - Math.exp(-turnRate * dt));
       }
     }
     // Kecepatan joystick dihaluskan (smoothMag) untuk memilih klip animasi Klee.
@@ -4293,9 +4325,9 @@
     } else if (glbLoaded && kleeMixer) {
       // Animasi Klee dari klee_animasi.glb
       kleeMixer.update(dt);
-      const moving = smoothMag > 0.09 || state.dashTimer > 0;
-      const running = state.dashTimer > 0 || smoothMag > 0.72;
-      let target = "Idle", once = false, fade = 0.25;
+      const moving = actualSpeed > 0.35;
+      const running = actualSpeed > 3.9 || (kleeCurAnim === "Lari" && actualSpeed > 3.3);
+      let target = "Idle", once = false, fade = 0.22;
       if (isSitting) {
         target = "Idle"; kleeIdleTime = 0; kleeWasMoving = 0; kleeStopTimer = 0;
       } else if (!state.grounded) {
@@ -4311,17 +4343,17 @@
         target = kleeCurAnim; once = true;
         if (kleeStopTimer <= 0) kleeWasMoving = 0;
       } else if (kleeWasMoving === 2 && kleeCurAnim === "Lari") {
-        target = "Rem_Lari"; once = true; kleeStopTimer = 0.9;
+        target = "Rem_Lari"; once = true; fade = 0.16; kleeStopTimer = 0.65;
       } else if (kleeWasMoving === 1 && kleeCurAnim === "Jalan") {
-        target = "Berhenti"; once = true; kleeStopTimer = 0.7;
+        target = "Berhenti"; once = true; fade = 0.18; kleeStopTimer = 0.5;
       } else {
         kleeWasMoving = 0;
         kleeIdleTime += dt;
         target = kleeIdleTime > 14 ? "Idle_Lama" : "Idle";
       }
       playKleeAnim(target, fade, once);
-      if (kleeActions.Jalan) kleeActions.Jalan.timeScale = 0.9 + Math.min(1, smoothMag) * 0.7;
-      if (kleeActions.Lari) kleeActions.Lari.timeScale = state.dashTimer > 0 ? 1.35 : 1.1;
+      if (kleeActions.Jalan) kleeActions.Jalan.timeScale = Math.max(0.55, Math.min(1.5, actualSpeed / 2.6));
+      if (kleeActions.Lari) kleeActions.Lari.timeScale = Math.max(0.8, Math.min(1.9, actualSpeed / 5.2));
 
       // --- Pose duduk prosedural di atas klip Idle ---
       // Paha mendatar, betis menggantung berayun, tangan di pangkuan,
@@ -4403,6 +4435,23 @@
         rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.06 * sw);
         rotateBoneModel(kleeBones.armR, 0, 0, 1, -0.06 * sw);
       }
+    }
+
+    // --- Condong badan & squash-stretch ala Genshin ---
+    {
+      const yawRate = dt > 0 ? (player.rotation.y - prevYaw) / dt : 0;
+      prevYaw = player.rotation.y;
+      const fwdLean = isSitting ? 0 : Math.min(0.16, actualSpeed * 0.022) + (state.dashTimer > 0 ? 0.10 : 0);
+      const sideLean = isSitting ? 0 : Math.max(-0.20, Math.min(0.20, -yawRate * Math.min(1, actualSpeed / 4) * 0.055));
+      leanFwd += (fwdLean - leanFwd) * Math.min(1, dt * 7);
+      leanSide += (sideLean - leanSide) * Math.min(1, dt * 7);
+      charRoot.rotation.x = leanFwd;
+      charRoot.rotation.z = leanSide;
+      // Mendarat: memampat sebentar; melompat: memanjang mengikuti velY
+      let squash = 1;
+      if (landTimer > 0) squash = 1 - Math.sin(Math.min(1, landTimer / 0.30) * Math.PI) * 0.10;
+      else if (!state.grounded) squash = 1 + Math.max(-0.05, Math.min(0.09, state.velY * 0.012));
+      charRoot.scale.set(2 - squash > 1.08 ? 1.04 : 1 + (1 - squash) * 0.55, squash, 1 + (1 - squash) * 0.55);
     }
 
     // Attack gesture trigger
