@@ -4540,7 +4540,7 @@
       // Lompat ganda dengan salto belakang
       airJumps = 1;
       state.velY = 6.6;
-      act.kind = "flip"; act.t = 0; act.dur = 0.55;
+      act.kind = "flip"; act.t = 0; act.dur = 0.68;
       spawnRing(0xffd98a, 1.8, 0.35, 0.1);
       spawnBurst(player.position.x, player.position.y + 0.2, player.position.z, 0xffe9b8, 20, 2.6, 0.5, 3, 0.4);
       sfxJump();
@@ -5230,9 +5230,9 @@
       sitWeight += ((isSitting ? 1 : 0) - sitWeight) * Math.min(1, _realDt * 4.5);
       if (sitWeight < 0.001) sitWeight = isSitting ? sitWeight : 0;
       if (window._hkGlbModel) {
-        const drop = Math.max(0.05, 0.66 - lastSeatH);
+        const drop = Math.max(0.02, 0.60 - lastSeatH);
         window._hkGlbModel.position.y = 0.01 - sitWeight * drop;
-        window._hkGlbModel.position.z = 0.17 * sitWeight;
+        window._hkGlbModel.position.z = 0.34 * sitWeight;
       }
       if (sitWeight > 0.01 && kleeBones.legL) {
         const sw = sitWeight;
@@ -5335,7 +5335,7 @@
           rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -Math.max(0, -step) * 0.8);
         }
         // Di udara: kaki menekuk, tangan terangkat; jatuh: tangan mengibas
-        if (!state.grounded && kleeBones.legL) {
+        if (!state.grounded && kleeBones.legL && act.kind !== "flip" && !gliding) {
           const fall = Math.max(0, Math.min(1, -state.velY / 6));
           rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.55);
           rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.30);
@@ -5513,7 +5513,7 @@
         rotateBoneModel(kleeBones.chest, 1, 0, 0, -0.22 * ease);
       } else if (act.kind === "dash") {
         // Gulingan ke depan penuh + lengan menyapu ke belakang
-        charRoot.rotation.x = k * Math.PI * 2;
+        charRoot.rotation.x = (k * k * (3 - 2 * k)) * Math.PI * 2;
         rotateBoneModel(kleeBones.armR, 1, 0, 0, 1.15 * ease);
         rotateBoneModel(kleeBones.armL, 1, 0, 0, 1.15 * ease);
         rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.9 * ease);
@@ -5522,7 +5522,7 @@
         rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -1.3 * ease);
       } else if (act.kind === "flip") {
         // Salto belakang lompat ganda
-        charRoot.rotation.x = -k * Math.PI * 2;
+        charRoot.rotation.x = -(k * k * (3 - 2 * k)) * Math.PI * 2;
         rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.8 * ease);
         rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -1.4 * ease);
         rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.8 * ease);
