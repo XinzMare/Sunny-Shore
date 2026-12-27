@@ -4332,6 +4332,13 @@
   const act = { kind: "", t: 0, dur: 0, combo: 0, comboWindow: 0 };
   let ultRain = 0;
   let bombDelay = -1; // bom lepas saat ayunan tangan mencapai puncak
+  let jumpCharge = -1;   // ancang-ancang jongkok sebelum lompat
+  let airJumps = 0;      // lompat ganda + meluncur
+  let gliding = false;
+  let idleVarTimer = 7;  // variasi idle berkala
+  let idleVarKind = "";
+  let idleVarT = 0;
+  let lastStepSign = 1;
   window._hkAct = act;
 
   function spawnSlashArc(colorHex, combo) {
@@ -4524,10 +4531,26 @@
   // Actions
   function doJump() {
     if (isSitting) { toggleSit(); return; }
-    if (!state.grounded) return;
-    state.velY = 7.4;
-    state.grounded = false;
-    sfxJump();
+    if (state.grounded) {
+      if (jumpCharge >= 0) return;
+      jumpCharge = 0.10; // jongkok ancang-ancang dulu
+      return;
+    }
+    if (airJumps === 0) {
+      // Lompat ganda dengan salto belakang
+      airJumps = 1;
+      state.velY = 6.6;
+      act.kind = "flip"; act.t = 0; act.dur = 0.55;
+      spawnRing(0xffd98a, 1.8, 0.35, 0.1);
+      spawnBurst(player.position.x, player.position.y + 0.2, player.position.z, 0xffe9b8, 20, 2.6, 0.5, 3, 0.4);
+      sfxJump();
+    } else if (!gliding) {
+      gliding = true; // meluncur seperti pakai sayap angin
+      showToast("🪽 Meluncur!");
+      sfxDash();
+    } else {
+      gliding = false;
+    }
   }
   function doAttack() {
     // Kombo 3 pukulan: kanan, kiri, putaran penuh
@@ -5232,7 +5255,7 @@
       // jadi tidak ada hentakan di transisi idle <-> jalan <-> lari.
       const expressive = (target === "Melambai" || target === "Lompat_Senang");
       armWeight += ((expressive ? 0 : 1) - armWeight) * Math.min(1, dt * 7);
-      const targetAmp = moving ? (running ? 0.80 : 0.46) * Math.min(1, 0.35 + smoothMag) : 0;
+      const targetAmp = moving ? (running ? 0.98 : 0.52) * Math.min(1, 0.35 + smoothMag) : 0;
       armAmp += (targetAmp - armAmp) * Math.min(1, dt * (moving ? 5.5 : 4.0));
       if (armAmp > 0.005) armPhase += dt * (running ? 10.6 : 7.4) * (0.65 + 0.35 * Math.min(1, smoothMag));
       const w = armWeight * (1 - sitWeight * 0.85);
@@ -5335,6 +5358,77 @@
             spawnBurst(player.position.x, player.position.y + 0.12, player.position.z, 0xbfefff, 5, 1.5, 0.45, 6, 1.6);
           }
         }
+        // Ujung kaki mendorong tanah tiap langkah + debu langkah
+        if (moving && state.grounded && kleeBones.ankleL) {
+          rotateBoneModel(kleeBones.ankleL, 1, 0, 0, Math.sin(armPhase - 0.6) * 0.38 * spdK);
+          rotateBoneModel(kleeBones.ankleR, 1, 0, 0, -Math.sin(armPhase - 0.6) * 0.38 * spdK);
+          const stepSign = Math.sin(armPhase) >= 0 ? 1 : -1;
+          if (stepSign !== lastStepSign) {
+            lastStepSign = stepSign;
+            if (actualSpeed > 2.6) {
+              spawnBurst(player.position.x, player.position.y + 0.06, player.position.z, 0xe8dcc0, running ? 7 : 4, 1.1, 0.4, 4, 0.7);
+            }
+          }
+        }
+        // Jongkok ancang-ancang lompat
+        if (jumpCharge >= 0 && kleeBones.legL) {
+          const ck = 1 - jumpCharge / 0.10;
+          rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.55 * ck);
+          rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.55 * ck);
+          rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -0.85 * ck);
+          rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -0.85 * ck);
+          rotateBoneModel(kleeBones.spine, 1, 0, 0, 0.28 * ck);
+          rotateBoneModel(kleeBones.armL, 1, 0, 0, 0.7 * ck);
+          rotateBoneModel(kleeBones.armR, 1, 0, 0, 0.7 * ck);
+          if (window._hkGlbModel) window._hkGlbModel.position.y -= 0.16 * ck;
+        }
+        // Meluncur: tangan terbentang seperti sayap, badan condong
+        if (gliding && kleeBones.armL) {
+          const flap = Math.sin(elapsed * 5.2) * 0.14;
+          rotateBoneModel(kleeBones.armL, 0, 0, 1, 1.45 + flap);
+          rotateBoneModel(kleeBones.armR, 0, 0, 1, -1.45 - flap);
+          rotateBoneModel(kleeBones.legL, 1, 0, 0, -0.25);
+          rotateBoneModel(kleeBones.legR, 1, 0, 0, -0.25);
+          rotateBoneModel(kleeBones.spine, 1, 0, 0, 0.30);
+          rotateBoneModel(kleeBones.head, 1, 0, 0, -0.22);
+        }
+        // Variasi idle berkala: meregang, lompat kecil gembira, lihat tangan
+        if (!moving && state.grounded && sitWeight < 0.5 && !act.kind) {
+          idleVarTimer -= dt;
+          if (idleVarTimer <= 0 && !idleVarKind) {
+            idleVarKind = ["stretch", "hop", "hands"][Math.floor(Math.random() * 3)];
+            idleVarT = 0;
+          }
+          if (idleVarKind) {
+            idleVarT += dt;
+            const vk = Math.min(1, idleVarT / 1.5);
+            const ve = Math.sin(vk * Math.PI);
+            if (idleVarKind === "stretch" && kleeBones.armL) {
+              rotateBoneModel(kleeBones.armL, 0, 0, 1, 2.7 * ve);
+              rotateBoneModel(kleeBones.armR, 0, 0, 1, -2.7 * ve);
+              rotateBoneModel(kleeBones.spine, 1, 0, 0, -0.16 * ve);
+              rotateBoneModel(kleeBones.head, 1, 0, 0, -0.20 * ve);
+              if (window._hkGlbModel) window._hkGlbModel.position.y += 0.05 * ve;
+            } else if (idleVarKind === "hop") {
+              if (window._hkGlbModel) window._hkGlbModel.position.y += Math.abs(Math.sin(vk * Math.PI * 2)) * 0.14;
+              rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.9 * ve);
+              rotateBoneModel(kleeBones.armR, 0, 0, 1, -0.9 * ve);
+              rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.35 * ve);
+              rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -0.5 * ve);
+            } else if (idleVarKind === "hands" && kleeBones.armL) {
+              rotateBoneModel(kleeBones.armL, 1, 0, 0, -1.15 * ve);
+              rotateBoneModel(kleeBones.armR, 1, 0, 0, -1.15 * ve);
+              rotateBoneModel(kleeBones.elbowL, 1, 0, 0, -0.5 * ve);
+              rotateBoneModel(kleeBones.elbowR, 1, 0, 0, -0.5 * ve);
+              rotateBoneModel(kleeBones.head, 1, 0, 0, 0.42 * ve);
+              rotateBoneModel(kleeBones.head, 0, 1, 0, Math.sin(vk * Math.PI * 3) * 0.18 * ve);
+            }
+            if (vk >= 1) { idleVarKind = ""; idleVarTimer = 6 + Math.random() * 6; }
+          }
+        } else {
+          idleVarKind = "";
+          if (idleVarTimer < 3) idleVarTimer = 3;
+        }
         // Sekunder: rambut, topi, ransel, telinga tertinggal gerak badan
         const lagX = spdK * 0.34 + Math.sin(armPhase * 2) * 0.05 * spdK + (!state.grounded ? 0.30 : 0);
         const lagZ = Math.max(-0.4, Math.min(0.4, -yawRateL * 0.055));
@@ -5410,12 +5504,25 @@
         rotateBoneModel(kleeBones.armL, 0, 0, 1, 2.6 * ease);
         rotateBoneModel(kleeBones.chest, 1, 0, 0, -0.22 * ease);
       } else if (act.kind === "dash") {
-        // Condong jauh ke depan, lengan menyapu ke belakang
-        charRoot.rotation.x += 0.38 * ease;
+        // Gulingan ke depan penuh + lengan menyapu ke belakang
+        charRoot.rotation.x = k * Math.PI * 2;
         rotateBoneModel(kleeBones.armR, 1, 0, 0, 1.15 * ease);
         rotateBoneModel(kleeBones.armL, 1, 0, 0, 1.15 * ease);
+        rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.9 * ease);
+        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -1.3 * ease);
+        rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.9 * ease);
+        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -1.3 * ease);
+      } else if (act.kind === "flip") {
+        // Salto belakang lompat ganda
+        charRoot.rotation.x = -k * Math.PI * 2;
+        rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.8 * ease);
+        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -1.4 * ease);
+        rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.8 * ease);
+        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -1.4 * ease);
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, 1.6 * ease);
+        rotateBoneModel(kleeBones.armR, 0, 0, 1, -1.6 * ease);
       }
-      if (k >= 1) { act.kind = ""; charRoot.rotation.y = 0; }
+      if (k >= 1) { act.kind = ""; charRoot.rotation.y = 0; charRoot.rotation.x = 0; }
     }
 
     // Vertical gravity & ground clamping
@@ -5452,13 +5559,31 @@
         }
       }
     }
+    if (jumpCharge >= 0) {
+      jumpCharge -= dt;
+      if (jumpCharge < 0 && state.grounded) {
+        state.velY = 7.6;
+        state.grounded = false;
+        airJumps = 0; gliding = false;
+        spawnBurst(player.position.x, player.position.y + 0.08, player.position.z, 0xe8dcc0, 12, 1.8, 0.45, 5, 0.8);
+        sfxJump();
+      }
+    }
     if (!state.grounded) {
-      state.velY -= 19.5 * dt;
+      state.velY -= (gliding ? 5.5 : 19.5) * dt;
+      if (gliding && state.velY < -2.1) state.velY = -2.1;
+      if (gliding) {
+        velX += Math.sin(player.rotation.y) * 7.5 * dt;
+        velZ += Math.cos(player.rotation.y) * 7.5 * dt;
+        if (Math.random() < 0.5) spawnBurst(player.position.x, player.position.y + 1.15, player.position.z, 0xd8f4ff, 2, 0.8, 0.5, 0.5, -0.4);
+      }
       player.position.y += state.velY * dt;
       if (player.position.y <= groundY) {
         player.position.y = groundY;
         state.velY = 0;
         state.grounded = true;
+        airJumps = 0; gliding = false;
+        spawnBurst(player.position.x, player.position.y + 0.08, player.position.z, 0xe8dcc0, 16, 2.2, 0.5, 5, 0.9);
       }
     } else {
       player.position.y += (groundY - player.position.y) * Math.min(1, dt * 18);
