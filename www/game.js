@@ -2530,7 +2530,6 @@
     gazLantern.position.y = 2.85;
     gaz.add(gazLantern);
     gaz.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); beachWorld.add(gaz);
-    sitSpots.push({ dim: "beach", x: picnicPos.x, z: picnicPos.z + 1.5, y: pgY + 0.35, yaw: 0, label: "Gazebo Selatan" });
 
     // Small lotus pond beside picnic meadow
     const pond = new THREE.Mesh(
@@ -2673,7 +2672,7 @@
             const sx = gp.x + sinR * side;
             const sz = gp.z + cosR * side;
             const faceYaw = side < 0 ? gp.rot : gp.rot + Math.PI;
-            sitSpots.push({ dim: gp.dim, x: sx, z: sz, y: gy - 0.02, yaw: faceYaw, label: "Kursi Kayu" });
+            sitSpots.push({ dim: gp.dim, x: sx, z: sz, y: gy - 0.02, yaw: faceYaw, seatH: 0.48, label: "Kursi Kayu" });
           }
         });
       }, undefined, function (err) {
@@ -2683,6 +2682,60 @@
       console.warn("Garden set load error:", e);
     }
   }
+
+  // ------------------------------------------------------------------
+  // Bangku kayu dengan sandaran di titik-titik pemandangan:
+  // menghadap laut di dekat dermaga, di bawah sakura, dan di gazebo.
+  // ------------------------------------------------------------------
+  (function buildBenches() {
+    const seatMat = new THREE.MeshLambertMaterial({ color: 0xb68652 });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x8a5e36 });
+    function addBench(x, z, yaw, label, yOverride, seatH) {
+      const y = (yOverride !== undefined) ? yOverride : getTerrainHeight(x, z);
+      const g = new THREE.Group();
+      g.position.set(x, y, z);
+      g.rotation.y = yaw;
+      // Papan dudukan (3 bilah)
+      for (let i = 0; i < 3; i++) {
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.07, 0.15), seatMat);
+        plank.position.set(0, 0.45, -0.17 + i * 0.17);
+        g.add(plank);
+      }
+      // Sandaran punggung (2 bilah miring ringan)
+      for (let i = 0; i < 2; i++) {
+        const back = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.16, 0.06), seatMat);
+        back.position.set(0, 0.72 + i * 0.26, -0.30 - i * 0.045);
+        back.rotation.x = -0.16;
+        g.add(back);
+      }
+      // Kaki + tiang sandaran + sandaran tangan
+      for (const sx of [-0.78, 0.78]) {
+        const legF = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.45, 0.09), frameMat);
+        legF.position.set(sx, 0.225, 0.20); g.add(legF);
+        const legB = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.08, 0.09), frameMat);
+        legB.position.set(sx, 0.54, -0.32); legB.rotation.x = -0.16; g.add(legB);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.58), frameMat);
+        arm.position.set(sx, 0.66, -0.02); g.add(arm);
+        const armPost = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.22, 0.07), frameMat);
+        armPost.position.set(sx, 0.55, 0.20); g.add(armPost);
+      }
+      g.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      beachWorld.add(g);
+      circleColliders.push({ x: x - Math.sin(yaw) * 0.1, z: z - Math.cos(yaw) * 0.1, r: 0.55 });
+      sitSpots.push({ dim: "beach", x: x, z: z, y: y, yaw: yaw, seatH: seatH || 0.49, label: label });
+    }
+    // Dekat dermaga spawn, menghadap laut (timur)
+    addBench(shorelineX(8) - 2.8, 8, Math.PI / 2, "Bangku Tepi Laut");
+    // Di bawah sakura utara, menghadap jalan setapak
+    addBench(-20.5, -23.5, 0.7, "Bangku Sakura");
+    // Di dalam gazebo piknik selatan (di atas lantai gazebo)
+    addBench(picnicPos.x, picnicPos.z + 1.5, 0, "Bangku Gazebo",
+      getTerrainHeight(picnicPos.x, picnicPos.z) + 0.28, 0.49);
+    // Bangku batang kayu di api unggun: duduk menghadap api
+    const cy = getTerrainHeight(campPos.x, campPos.z);
+    sitSpots.push({ dim: "beach", x: campPos.x - 1.65, z: campPos.z + 0.1, y: cy, yaw: Math.PI / 2, seatH: 0.45, label: "Bangku Api Unggun" });
+    sitSpots.push({ dim: "beach", x: campPos.x + 1.65, z: campPos.z - 0.1, y: cy, yaw: -Math.PI / 2, seatH: 0.45, label: "Bangku Api Unggun" });
+  })();
 
   // Sit / Stand toggle button handler
   function toggleSit() {
@@ -2752,6 +2805,7 @@
       showToast("Duduk di " + activeSeat.label);
     }
   }
+  window._hkSitSpots = sitSpots;
   sitBtn.addEventListener("pointerdown", function (e) {
     e.stopPropagation();
     initAudio();
@@ -2918,6 +2972,7 @@
   // ------------------------------------------------------------------
   const player = new THREE.Group();
   const charRoot = new THREE.Group();
+  window._hkPlayer = player;
   player.add(charRoot);
   scene.add(player);
 
@@ -3027,6 +3082,7 @@
   // tekukan siku rileks, dan napas idle yang halus.
   const kleeBones = {};
   let armPhase = 0, armAmp = 0, armWeight = 1;
+  let sitWeight = 0, lastSeatH = 0.49;
   const _bq1 = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bq3 = new THREE.Quaternion();
   const _bAxis = new THREE.Vector3();
   function rotateBoneModel(bone, ax, ay, az, angle) {
@@ -3146,6 +3202,14 @@
           else if (o.name.indexOf("Left_shoulder") === 0) kleeBones.shoulderL = o;
           else if (o.name.indexOf("Right_shoulder") === 0) kleeBones.shoulderR = o;
           else if (o.name.indexOf("Chest") === 0) kleeBones.chest = o;
+          else if (o.name.indexOf("Left_leg") === 0) kleeBones.legL = o;
+          else if (o.name.indexOf("Right_leg") === 0) kleeBones.legR = o;
+          else if (o.name.indexOf("Left_knee") === 0) kleeBones.kneeL = o;
+          else if (o.name.indexOf("Right_knee") === 0) kleeBones.kneeR = o;
+          else if (o.name.indexOf("Left_ankle") === 0) kleeBones.ankleL = o;
+          else if (o.name.indexOf("Right_ankle") === 0) kleeBones.ankleR = o;
+          else if (o.name.indexOf("Head") === 0) kleeBones.head = o;
+          else if (o.name.indexOf("Spine") === 0) kleeBones.spine = o;
         });
         kleeMixer = new THREE.AnimationMixer(model);
         window._hkActions = kleeActions;
@@ -3901,6 +3965,37 @@
       if (kleeActions.Jalan) kleeActions.Jalan.timeScale = 0.9 + Math.min(1, smoothMag) * 0.7;
       if (kleeActions.Lari) kleeActions.Lari.timeScale = state.dashTimer > 0 ? 1.35 : 1.1;
 
+      // --- Pose duduk prosedural di atas klip Idle ---
+      // Paha mendatar, betis menggantung berayun, tangan di pangkuan,
+      // badan turun sampai pas di dudukan kursi/bangku.
+      if (isSitting && activeSeat) lastSeatH = activeSeat.seatH || 0.49;
+      sitWeight += ((isSitting ? 1 : 0) - sitWeight) * Math.min(1, dt * 4.5);
+      if (sitWeight < 0.001) sitWeight = isSitting ? sitWeight : 0;
+      if (window._hkGlbModel) {
+        const drop = Math.max(0.2, 1.09 - lastSeatH);
+        window._hkGlbModel.position.y = 0.01 - sitWeight * drop;
+        window._hkGlbModel.position.z = -0.07 * sitWeight;
+      }
+      if (sitWeight > 0.01 && kleeBones.legL) {
+        const sw = sitWeight;
+        const dangle = Math.sin(elapsed * 2.3) * 0.20 * sw;
+        const dangle2 = Math.sin(elapsed * 2.3 + Math.PI) * 0.20 * sw;
+        // Paha ke depan mendatar, lutut menekuk, kaki menggantung
+        rotateBoneModel(kleeBones.legL, 1, 0, 0, -1.42 * sw);
+        rotateBoneModel(kleeBones.legR, 1, 0, 0, -1.42 * sw);
+        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, 1.30 * sw + dangle);
+        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, 1.30 * sw + dangle2);
+        rotateBoneModel(kleeBones.ankleL, 1, 0, 0, 0.25 * sw - dangle * 0.5);
+        rotateBoneModel(kleeBones.ankleR, 1, 0, 0, 0.25 * sw - dangle2 * 0.5);
+        // Kaki sedikit terbuka rileks
+        rotateBoneModel(kleeBones.legL, 0, 0, 1, 0.10 * sw);
+        rotateBoneModel(kleeBones.legR, 0, 0, 1, -0.10 * sw);
+        // Badan condong santai, kepala menoleh pelan menikmati pemandangan
+        rotateBoneModel(kleeBones.spine, 1, 0, 0, 0.10 * sw);
+        rotateBoneModel(kleeBones.head, 0, 1, 0, Math.sin(elapsed * 0.45) * 0.38 * sw);
+        rotateBoneModel(kleeBones.head, 1, 0, 0, Math.sin(elapsed * 0.9) * 0.05 * sw);
+      }
+
       // --- Ayunan lengan prosedural (anti kaku) ---
       // Amplitudo naik/turun halus saat mulai & berhenti bergerak,
       // jadi tidak ada hentakan di transisi idle <-> jalan <-> lari.
@@ -3909,7 +4004,7 @@
       const targetAmp = moving ? (running ? 0.80 : 0.46) * Math.min(1, 0.35 + smoothMag) : 0;
       armAmp += (targetAmp - armAmp) * Math.min(1, dt * (moving ? 5.5 : 4.0));
       if (armAmp > 0.005) armPhase += dt * (running ? 10.6 : 7.4) * (0.65 + 0.35 * Math.min(1, smoothMag));
-      const w = armWeight;
+      const w = armWeight * (1 - sitWeight * 0.85);
       if (w > 0.01 && kleeBones.armL) {
         const swing = Math.sin(armPhase);
         const breathe = Math.sin(elapsed * 1.55);
@@ -3935,6 +4030,17 @@
         rotateBoneModel(kleeBones.shoulderL, 0, 1, 0, swing * armAmp * 0.16 * w);
         rotateBoneModel(kleeBones.shoulderR, 0, 1, 0, swing * armAmp * 0.16 * w);
         rotateBoneModel(kleeBones.chest, 1, 0, 0, breathe * 0.018 * (1 - Math.min(1, armAmp * 2)) * w);
+      }
+      if (sitWeight > 0.01 && kleeBones.armL) {
+        const sw = sitWeight;
+        const breatheSit = Math.sin(elapsed * 1.55) * 0.02 * sw;
+        // Lengan maju santai, siku tertekuk, tangan di atas pangkuan
+        rotateBoneModel(kleeBones.armL, 1, 0, 0, -0.52 * sw + breatheSit);
+        rotateBoneModel(kleeBones.armR, 1, 0, 0, -0.52 * sw + breatheSit);
+        rotateBoneModel(kleeBones.elbowL, 1, 0, 0, -0.55 * sw);
+        rotateBoneModel(kleeBones.elbowR, 1, 0, 0, -0.55 * sw);
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.06 * sw);
+        rotateBoneModel(kleeBones.armR, 0, 0, 1, -0.06 * sw);
       }
     }
 
@@ -4555,6 +4661,7 @@
       const bBack = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.55, 3.0), postMat);
       bBack.position.set(1.12, 0.82, 0); bBack.castShadow = true;
       g.add(bSeat, bBack);
+      sitSpots.push({ dim: "beach", x: dx + 1.5, z: zCenter, y: dy, yaw: Math.PI / 2, seatH: 0.59, label: "Bangku Dek Laut" });
       // Warm corner lantern posts
       for (const sz of [-4.4, 4.4]) {
         const lp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.4, 0.16), postMat);
