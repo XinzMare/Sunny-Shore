@@ -3430,6 +3430,25 @@
     showToast("Klee gagal dimuat, karakter ringan ditampilkan");
   }
 
+  // Peta gradasi toon 3 tingkat + material outline karakter
+  const kleeGradientMap = (function () {
+    const data = new Uint8Array([110, 175, 255]);
+    const tex = new THREE.DataTexture(data, 3, 1, THREE.LuminanceFormat);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
+  })();
+  const kleeOutlineMat = new THREE.MeshBasicMaterial({ color: 0x3a2430, side: THREE.BackSide });
+  kleeOutlineMat.skinning = true;
+  kleeOutlineMat.onBeforeCompile = function (shader) {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      "#include <begin_vertex>\n transformed += normalize(normal) * 0.006;"
+    );
+  };
+
   if (typeof THREE.GLTFLoader === "function") {
     const loader = new THREE.GLTFLoader();
     loader.load("./assets/klee_animasi.glb", function (gltf) {
@@ -3437,6 +3456,7 @@
         const model = gltf.scene;
         let meshCount = 0;
         model.traverse(function (obj) {
+          if (obj.userData && obj.userData.isOutline) return;
           if (obj.isMesh || obj.isSkinnedMesh) {
             meshCount++;
             // JOINTS_0 di file ini bertipe Uint16; shader skinning
@@ -3457,21 +3477,46 @@
             const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
             const converted = mats.map(function (m) {
               if (!m) return m;
-              if (m.map) { m.map.encoding = THREE.sRGBEncoding; m.map.needsUpdate = true; }
-              const lam = new THREE.MeshLambertMaterial({
+              if (m.map) {
+                m.map.encoding = THREE.sRGBEncoding;
+                m.map.anisotropy = _maxAniso;
+                m.map.minFilter = THREE.LinearMipmapLinearFilter;
+                m.map.magFilter = THREE.LinearFilter;
+                m.map.generateMipmaps = true;
+                m.map.needsUpdate = true;
+              }
+              // Toon shading 3 tingkat ala game anime (Crystal Palace /
+              // Genshin): bayangan tegas membulat, tetap sangat ringan.
+              const toon = new THREE.MeshToonMaterial({
                 map: m.map || null,
                 color: m.color ? m.color.clone() : 0xffffff,
+                gradientMap: kleeGradientMap,
+                emissive: 0x2a2a2a,
+                emissiveMap: m.map || null,
                 transparent: !!m.transparent,
                 opacity: m.opacity !== undefined ? m.opacity : 1.0,
                 alphaTest: m.alphaTest || 0,
                 side: THREE.DoubleSide
               });
-              lam.skinning = !!obj.isSkinnedMesh;
-              lam.morphTargets = !!(obj.geometry && obj.geometry.morphAttributes &&
+              toon.skinning = !!obj.isSkinnedMesh;
+              toon.morphTargets = !!(obj.geometry && obj.geometry.morphAttributes &&
                 obj.geometry.morphAttributes.position);
-              return lam;
+              return toon;
             });
             obj.material = Array.isArray(obj.material) ? converted : converted[0];
+            // Outline anime (inverted hull): klon mesh yang sama,
+            // digambar sisi belakang berwarna cokelat gelap dan
+            // digeser sepanjang normal. 4 mesh ekstra, tetap ringan.
+            if (obj.isSkinnedMesh && obj.parent) {
+              const outline = new THREE.SkinnedMesh(obj.geometry, kleeOutlineMat);
+              outline.userData.isOutline = true;
+              outline.position.copy(obj.position);
+              outline.quaternion.copy(obj.quaternion);
+              outline.scale.copy(obj.scale);
+              outline.frustumCulled = false;
+              outline.bind(obj.skeleton, obj.bindMatrix);
+              obj.parent.add(outline);
+            }
           }
         });
         const clips = gltf.animations || [];
