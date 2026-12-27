@@ -991,9 +991,50 @@
     }
   })();
 
+  // Stasiun di sisi barat rel dekat spawn (z=20): cari titik rel terdekat
+  const STATION_XZ = { x: -2.7, z: 20 };
+  let stationU = 0;
+  (function findStationU() {
+    let best = 1e9;
+    for (let i = 0; i < railSamples.length; i++) {
+      const d = Math.hypot(railSamples[i].x - STATION_XZ.x, railSamples[i].z - STATION_XZ.z);
+      if (d < best) { best = d; stationU = i / railSamples.length; }
+    }
+  })();
+  let trainSpeed = TRAIN_SPEED;
+  let trainDwell = 0;       // sisa waktu berhenti di stasiun
+  let trainStoppedOnce = false;
+  window._hkTrainState = function () {
+    return { speed: trainSpeed, dwell: trainDwell, progress: trainProgress, stationU: stationU };
+  };
+
   function updateTrain(dt) {
     if (!locoGroup || !carGroup) return;
-    const du = (TRAIN_SPEED * dt) / Math.max(railTotalLen, 1);
+    // Profil kecepatan: melambat menjelang stasiun, berhenti 6 detik,
+    // lalu berangkat lagi dengan akselerasi halus.
+    let distToStation = (stationU - trainProgress + 1) % 1 * railTotalLen;
+    if (trainDwell > 0) {
+      trainDwell -= dt;
+      trainSpeed = 0;
+      if (trainDwell <= 0) trainStoppedOnce = true;
+    } else {
+      let targetSpeed = TRAIN_SPEED;
+      if (!trainStoppedOnce && distToStation < 30) {
+        targetSpeed = Math.max(0, TRAIN_SPEED * Math.min(1, distToStation / 26));
+        if (distToStation < 0.35) {
+          trainSpeed = 0;
+          trainDwell = 6;
+          if (Math.hypot(player.position.x - STATION_XZ.x, player.position.z - STATION_XZ.z) < 45) {
+            showToast("🚂 Kereta tiba di Stasiun Sunny Shore");
+            sfxTrainWhistle(0.5);
+          }
+        }
+      }
+      if (distToStation > 60) trainStoppedOnce = false;
+      const rate = targetSpeed > trainSpeed ? 1.1 : 2.2; // berangkat pelan, rem lebih tegas
+      trainSpeed += Math.max(-rate * dt, Math.min(rate * dt, targetSpeed - trainSpeed));
+    }
+    const du = (trainSpeed * dt) / Math.max(railTotalLen, 1);
     trainProgress = (trainProgress + du) % 1.0;
     if (!isFinite(trainProgress)) trainProgress = 0;
 
@@ -1029,7 +1070,7 @@
     carGroup.lookAt(pCNext);
 
     // True Wheel Rotation synced to exact linear travel distance!
-    const distMoved = TRAIN_SPEED * dt;
+    const distMoved = trainSpeed * dt;
     trainWheelAngle += distMoved / 0.50;
     for (let i = 0; i < locoWheels.length; i++) {
       locoWheels[i].mesh.rotation.x += distMoved / locoWheels[i].r;
@@ -2150,6 +2191,196 @@
       put(g, x, z, 0, 0.3);
       circleColliders.push({ x: x, z: z, r: 1.05 });
     })();
+  })();
+
+  // ------------------------------------------------------------------
+  // Stasiun Sunny Shore: peron batu di sisi barat rel dekat spawn,
+  // bangunan stasiun beratap genteng dengan menara jam, kanopi peron,
+  // papan nama, bangku tunggu, lampu, dan petak bunga. Kereta
+  // berhenti di sini 6 detik setiap putaran.
+  // ------------------------------------------------------------------
+  let stationPlatform = null;
+  (function buildStation() {
+    const railX = -2.7, cz = 20;
+    const platX = railX - 2.55;              // tepi peron dekat rel
+    const groundY = getTerrainHeight(platX, cz);
+    const g = new THREE.Group();
+    g.position.set(0, groundY, cz);
+    const stoneMatS = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
+    const creamMat = new THREE.MeshLambertMaterial({ map: makePlasterTexture(), color: 0xfff3d6 });
+    const roofMatS = new THREE.MeshLambertMaterial({ map: sharedTerracottaTex });
+    const timberMatS = new THREE.MeshLambertMaterial({ color: 0x5e4028 });
+    const winMatS = new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow });
+    windowMats.push(winMatS);
+
+    // Peron batu memanjang mengikuti rel + ramp di kedua ujung
+    const platform = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.62, 17), stoneMatS);
+    platform.position.set(platX, 0.31, 0);
+    platform.castShadow = true; platform.receiveShadow = true;
+    g.add(platform);
+    stationPlatform = { xMin: platX - 1.7, xMax: platX + 1.7, zMin: cz - 8.5, zMax: cz + 8.5, yTop: groundY + 0.62 };
+    [-1, 1].forEach(function (dir) {
+      const ramp = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.16, 2.6), stoneMatS);
+      ramp.position.set(platX, 0.28, dir * 9.6);
+      ramp.rotation.x = dir * 0.22;
+      ramp.castShadow = true; ramp.receiveShadow = true;
+      g.add(ramp);
+    });
+    // Garis kuning pengaman di tepi peron
+    const line = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, 16.6),
+      new THREE.MeshLambertMaterial({ color: 0xffd166 }));
+    line.position.set(platX + 1.35, 0.635, 0);
+    g.add(line);
+
+    // Bangunan stasiun di belakang peron
+    const bx = platX - 4.6;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.7, 11), stoneMatS);
+    base.position.set(bx, 0.35, 0); base.castShadow = true; base.receiveShadow = true;
+    g.add(base);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.4, 10.4), creamMat);
+    body.position.set(bx, 2.4, 0); body.castShadow = true; body.receiveShadow = true;
+    g.add(body);
+    // Atap pelana genteng memanjang
+    [-1, 1].forEach(function (dir) {
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.24, 11.6), roofMatS);
+      roof.position.set(bx + dir * 1.45, 4.85, 0);
+      roof.rotation.z = -dir * 0.62;
+      roof.castShadow = true;
+      g.add(roof);
+    });
+    const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.3, 11.7), timberMatS);
+    ridge.position.set(bx, 5.78, 0);
+    g.add(ridge);
+    // Segitiga gabel ujung
+    [-5.2, 5.2].forEach(function (oz) {
+      const shape = new THREE.Shape();
+      shape.moveTo(-2.6, 0); shape.lineTo(2.6, 0); shape.lineTo(0, 1.7); shape.closePath();
+      const gable = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.24, bevelEnabled: false }), creamMat);
+      gable.position.set(bx, 4.1, oz - 0.12);
+      gable.castShadow = true;
+      g.add(gable);
+    });
+    // Menara jam di tengah atap
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.2, 1.5), creamMat);
+    tower.position.set(bx, 6.6, 0); tower.castShadow = true;
+    g.add(tower);
+    const towerRoof = new THREE.Mesh(new THREE.ConeGeometry(1.35, 1.15, 4), roofMatS);
+    towerRoof.rotation.y = Math.PI / 4;
+    towerRoof.position.set(bx, 8.25, 0); towerRoof.castShadow = true;
+    g.add(towerRoof);
+    const clockFace = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.10, 20),
+      new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    clockFace.rotation.z = Math.PI / 2;
+    clockFace.position.set(bx + 0.78, 6.85, 0);
+    g.add(clockFace);
+    const handH = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.34, 0.06), timberMatS);
+    handH.position.set(bx + 0.85, 6.95, 0); handH.rotation.x = 0.6;
+    g.add(handH);
+    const handM = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.46, 0.05), timberMatS);
+    handM.position.set(bx + 0.85, 6.80, 0.10); handM.rotation.x = -1.2;
+    g.add(handM);
+
+    // Pintu + jendela loket menghadap peron
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.3, 1.3),
+      new THREE.MeshLambertMaterial({ color: 0x73492c }));
+    door.position.set(bx + 2.62, 1.85, 0);
+    g.add(door);
+    [-3.4, 3.4].forEach(function (oz) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.5, 1.7), winMatS);
+      win.position.set(bx + 2.62, 2.55, oz);
+      g.add(win);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.66, 0.12), timberMatS);
+      frame.position.set(bx + 2.66, 2.55, oz);
+      g.add(frame);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 1.95), timberMatS);
+      sill.position.set(bx + 2.66, 1.72, oz);
+      g.add(sill);
+    });
+    // Papan nama stasiun
+    const signCanvas = document.createElement("canvas");
+    signCanvas.width = 1024; signCanvas.height = 160;
+    const sctx = signCanvas.getContext("2d");
+    sctx.fillStyle = "#274b63"; sctx.fillRect(0, 0, 1024, 160);
+    sctx.strokeStyle = "#ffd166"; sctx.lineWidth = 10;
+    sctx.strokeRect(14, 14, 996, 132);
+    sctx.fillStyle = "#ffffff";
+    sctx.font = "bold 74px Georgia, serif";
+    sctx.textAlign = "center"; sctx.textBaseline = "middle";
+    sctx.fillText("STASIUN SUNNY SHORE", 512, 84);
+    const signTex = new THREE.CanvasTexture(signCanvas);
+    signTex.encoding = THREE.sRGBEncoding;
+    signTex.anisotropy = _maxAniso;
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.05, 6.4),
+      [timberMatS, new THREE.MeshLambertMaterial({ map: signTex }), timberMatS, timberMatS, timberMatS, timberMatS]);
+    sign.position.set(bx + 2.75, 3.85, 0);
+    sign.castShadow = true;
+    g.add(sign);
+
+    // Kanopi peron bertiang kayu
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.16, 15.5), roofMatS);
+    canopy.position.set(platX - 0.7, 3.55, 0);
+    canopy.rotation.z = 0.10;
+    canopy.castShadow = true;
+    g.add(canopy);
+    [-6.8, -3.4, 0, 3.4, 6.8].forEach(function (oz) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.95, 7), timberMatS);
+      post.position.set(platX + 1.15, 2.08, oz);
+      post.castShadow = true;
+      g.add(post);
+      circleColliders.push({ x: platX + 1.15, z: cz + oz, r: 0.22 });
+    });
+
+    // Bangku tunggu di peron (bisa diduduki) + lampu + petak bunga
+    [-4.6, 4.6].forEach(function (oz) {
+      const bench = new THREE.Group();
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.09, 2.2), sharedWoodMat);
+      seat.position.y = 0.48; bench.add(seat);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.55, 2.2), sharedWoodMat);
+      back.position.set(-0.30, 0.82, 0); back.rotation.z = 0.14; bench.add(back);
+      [-0.9, 0.9].forEach(function (lz) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.48, 0.1), timberMatS);
+        leg.position.set(0, 0.24, lz); bench.add(leg);
+      });
+      bench.position.set(platX - 0.9, 0.62, oz);
+      bench.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+      g.add(bench);
+      sitSpots.push({ dim: "beach", x: platX - 0.9, z: cz + oz, y: groundY + 0.62, yaw: Math.PI / 2, seatH: 0.53, label: "Bangku Stasiun" });
+    });
+    [-7.6, 7.6].forEach(function (oz) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.6, 6), timberMatS);
+      post.position.set(platX + 1.15, 1.92, oz);
+      g.add(post);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.38, 0.32), winMatS);
+      lamp.position.set(platX + 1.15, 3.35, oz);
+      g.add(lamp);
+    });
+    const bloomMats = [0xff8fb3, 0xffd166, 0xff7d6b].map(function (c) {
+      return new THREE.MeshLambertMaterial({ color: c });
+    });
+    [-6.2, 6.2].forEach(function (oz, bi) {
+      const planter = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.42, 2.4), timberMatS);
+      planter.position.set(platX - 1.25, 0.83, oz);
+      planter.castShadow = true;
+      g.add(planter);
+      for (let i = 0; i < 6; i++) {
+        const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.14, 7, 6), bloomMats[(i + bi) % 3]);
+        bloom.position.set(platX - 1.25, 1.18, oz - 0.95 + i * 0.38);
+        g.add(bloom);
+      }
+    });
+    // Peti & koper menunggu di peron
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.7), sharedWoodMat);
+    crate.position.set(platX - 1.2, 0.90, 1.8);
+    crate.rotation.y = 0.4; crate.castShadow = true;
+    g.add(crate);
+    const suitcase = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.62, 0.85),
+      new THREE.MeshLambertMaterial({ color: 0x9e4a3a }));
+    suitcase.position.set(platX - 0.4, 0.93, -2.2);
+    suitcase.castShadow = true;
+    g.add(suitcase);
+
+    beachWorld.add(g);
+    circleColliders.push({ x: bx, z: cz, r: 4.6 });
   })();
 
   // Coastal wooden fence curving along the dirt path near the cottage
@@ -4810,6 +5041,11 @@
         groundY = Math.max(groundY, lighthouseBridge.y);
       } else if (Math.hypot(player.position.x - lighthousePos.x, player.position.z - lighthousePos.z) < 6.5) {
         groundY = Math.max(groundY, 1.07);
+      }
+      if (stationPlatform &&
+          player.position.x >= stationPlatform.xMin && player.position.x <= stationPlatform.xMax &&
+          player.position.z >= stationPlatform.zMin && player.position.z <= stationPlatform.zMax) {
+        groundY = Math.max(groundY, stationPlatform.yTop);
       }
       if (pierBounds &&
           player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
