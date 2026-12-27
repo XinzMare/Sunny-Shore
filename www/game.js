@@ -2865,11 +2865,11 @@
 
   // Lightweight contact shadow blob (extra crisp on Helio G88)
   const blobShadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.55, 16),
-    new THREE.MeshBasicMaterial({ color: 0x16292e, transparent: true, opacity: 0.34, depthWrite: false })
+    new THREE.CircleGeometry(0.46, 16),
+    new THREE.MeshBasicMaterial({ color: 0x16292e, transparent: true, opacity: 0.30, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })
   );
   blobShadow.rotation.x = -Math.PI / 2;
-  blobShadow.position.y = 0.04;
+  blobShadow.position.y = 0.06;
   player.add(blobShadow);
 
   // Colors inspired by the user's anime-girl.zip texture!
@@ -2996,37 +2996,63 @@
     try {
       loader.load("./assets/klee.glb", function (gltf) {
         const model = gltf.scene;
-        // Exact GLB bounds verified directly from mesh accessors: Y [0.000, 1.652m]
-        // (Avoid Box3.setFromObject on SkinnedMesh in Three.js r128 — can return NaN/huge bounds!)
-        model.scale.setScalar(0.0118); // exact ~1.43m cute Klee height!
-        model.position.set(0, 0, 0); // feet planted directly at Y = 0!
+        model.position.set(0, 0, 0);
+        model.scale.setScalar(1.0);
+        model.updateMatrixWorld(true);
 
+        // 1. Keep native GLTFLoader materials (100% WebGL/Mali-G52 skinning safe!)
+        //    Just sanitize transparency, doubleSide, and sRGB/anisotropy.
+        let _minY = Infinity, _maxY = -Infinity;
+        const _vTmp = new THREE.Vector3();
         model.traverse(function (obj) {
-          if (obj.isMesh) {
+          if (obj.isMesh || obj.isSkinnedMesh) {
             obj.castShadow = true;
             obj.receiveShadow = false;
             obj.frustumCulled = false;
+            if (obj.isSkinnedMesh) {
+              obj.bindMode = "attached";
+              if (obj.skeleton) obj.skeleton.update();
+            }
+            if (obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position) {
+              const pa = obj.geometry.attributes.position;
+              for (let vi = 0; vi < pa.count; vi++) {
+                _vTmp.set(pa.getX(vi), pa.getY(vi), pa.getZ(vi));
+                _vTmp.applyMatrix4(obj.matrixWorld);
+                if (isFinite(_vTmp.y)) {
+                  if (_vTmp.y < _minY) _minY = _vTmp.y;
+                  if (_vTmp.y > _maxY) _maxY = _vTmp.y;
+                }
+              }
+            }
             if (obj.material) {
               const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-              const newMats = mats.map(function (m) {
+              mats.forEach(function (m) {
+                m.side = THREE.DoubleSide;
+                m.transparent = false;
+                m.opacity = 1.0;
+                m.depthWrite = true;
+                m.alphaTest = 0;
+                if ("skinning" in m) m.skinning = !!obj.isSkinnedMesh;
+                if ("roughness" in m) m.roughness = 0.85;
+                if ("metalness" in m) m.metalness = 0.0;
                 if (m.map) {
                   m.map.encoding = THREE.sRGBEncoding;
-                  m.map.anisotropy = _maxAniso;
+                  m.map.anisotropy = 1;
+                  m.map.needsUpdate = true;
                 }
-                return new THREE.MeshLambertMaterial({
-                  map: m.map || null,
-                  color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
-                  side: THREE.DoubleSide,
-                  skinning: !!obj.isSkinnedMesh,
-                  alphaTest: (m.alphaTest && m.alphaTest > 0) ? m.alphaTest : 0
-                });
+                m.needsUpdate = true;
               });
-              obj.material = Array.isArray(obj.material) ? newMats : newMats[0];
             }
           }
         });
 
+        // 2. Exact verified scale for klee.glb: Armature_3(100) * rawH(1.2158) = 121.58 -> 0.0118 = exact 1.43m!
+        //    (Avoid measuring un-skinned Z-up vertices through matrixWorld Y — that gives depth 41 instead of height 121.5!)
+        const autoScale = 0.0118;
+        model.scale.setScalar(autoScale);
+        model.position.set(0, 0.01, 0);
         model.updateMatrixWorld(true);
+        const _finalH = "1.43";
         const wanted = [
           "Hips_02_6", "Spine_03_7", "Chest_04_8", "Neck_05_9", "Head_06_10",
           "Left_shoulder_00_69", "Right_shoulder_025_41",
@@ -3072,12 +3098,12 @@
         const _glErr = renderer.getContext ? renderer.getContext().getError() : -1;
         const _dbgEl = document.getElementById("hk-dbg");
         if (_dbgEl) _dbgEl.textContent = "GLB: " + _hkMeshes + "m " + _hkBones + "t err:" + _glErr;
-        showToast("Klee aktif (" + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
+        showToast("Klee aktif (" + _finalH + "m, s:" + autoScale.toFixed(4) + ", " + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
       }, undefined, function (err) {
-        console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err)); const _de = document.getElementById("hk-dbg"); if (_de) _de.textContent = "GLB ERR: " + (err && err.message ? err.message : err);
+        console.warn("Anime GLB load error:", err); showToast("Gagal muat KLEE: " + (err && err.message ? err.message : err)); const _de = document.getElementById("hk-dbg"); if (_de) _de.textContent = "GLB ERR: " + (err && err.message ? err.message : err);
       });
     } catch (e) {
-      console.warn("Anime GLB load error:", e); showToast("Error HIKARI: " + (e && e.message ? e.message : e));
+      console.warn("Anime GLB load error:", e); showToast("Error KLEE: " + (e && e.message ? e.message : e));
     }
   }
 
@@ -3812,12 +3838,23 @@
       }
       if (head) head.rotation.y = Math.sin(elapsed * 1.4) * 0.08;
     } else if (glbLoaded) {
+      const _pWq = new THREE.Quaternion(), _pWqInv = new THREE.Quaternion(), _wAx = new THREE.Vector3(), _wDel = new THREE.Quaternion();
       function _setKB(bn, rx, ry, rz, bl) {
         const b = kBones[bn], rq = kRest[bn];
         if (!b || !rq) return;
         _animTmp.setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
         _animQ.copy(rq).multiply(_animTmp);
         b.quaternion.slerp(_animQ, bl === undefined ? 0.22 : bl);
+      }
+      function _setKBArmW(bn, downZ, swingX, bl) {
+        const b = kBones[bn], rq = kRest[bn];
+        if (!b || !rq || !b.parent) return;
+        b.parent.getWorldQuaternion(_pWq);
+        _pWqInv.copy(_pWq).invert();
+        _animTmp.setFromAxisAngle(_wAx.set(1, 0, 0), swingX);
+        _wDel.setFromAxisAngle(_wAx.set(0, 0, 1), downZ).multiply(_animTmp);
+        _animQ.copy(_pWqInv).multiply(_wDel).multiply(_pWq).multiply(rq);
+        b.quaternion.slerp(_animQ, bl === undefined ? 0.24 : bl);
       }
       const _spd = Math.min(1, smoothMag);
       const _cyc = elapsed * (_spd > 0.65 ? 11.2 : 7.4);
@@ -3826,8 +3863,8 @@
         _setKB("Right_leg_0156_203", -1.42, 0, -0.06, 0.25);
         _setKB("Left_knee_0161_209", 1.38, 0, 0, 0.25);
         _setKB("Right_knee_0157_204", 1.38, 0, 0, 0.25);
-        _setKB("Left_arm_01_70", -0.35, 0, -0.45, 0.2);
-        _setKB("Right_arm_026_42", -0.35, 0, 0.45, 0.2);
+        _setKBArmW("Left_arm_01_70", -0.56, -0.32, 0.22);
+        _setKBArmW("Right_arm_026_42", 0.56, -0.32, 0.22);
         _setKB("Hips_02_6", 0, 0, 0, 0.2);
         _setKB("Head_06_10", Math.sin(elapsed * 1.4) * 0.05, Math.sin(elapsed * 0.9) * 0.14, 0, 0.16);
       } else if (!state.grounded) {
@@ -3835,16 +3872,16 @@
         _setKB("Right_leg_0156_203", 0.35, 0, -0.05, 0.25);
         _setKB("Left_knee_0161_209", 0.65, 0, 0, 0.25);
         _setKB("Right_knee_0157_204", 0.5, 0, 0, 0.25);
-        _setKB("Left_arm_01_70", -0.6, 0, -0.85, 0.22);
-        _setKB("Right_arm_026_42", -0.6, 0, 0.85, 0.22);
+        _setKBArmW("Left_arm_01_70", -0.78, -0.25, 0.22);
+        _setKBArmW("Right_arm_026_42", 0.78, -0.25, 0.22);
       } else if (_spd > 0.06) {
         const amp = 0.55 + _spd * 0.35;
         _setKB("Left_leg_0140_208", Math.sin(_cyc) * amp, 0, 0.03, 0.28);
         _setKB("Right_leg_0156_203", -Math.sin(_cyc) * amp, 0, -0.03, 0.28);
         _setKB("Left_knee_0161_209", Math.max(0, -Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
         _setKB("Right_knee_0157_204", Math.max(0, Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
-        _setKB("Left_arm_01_70", -Math.sin(_cyc) * amp * 0.65, 0, -0.95, 0.26);
-        _setKB("Right_arm_026_42", Math.sin(_cyc) * amp * 0.65, 0, 0.95, 0.26);
+        _setKBArmW("Left_arm_01_70", -0.56, -0.06 - Math.sin(_cyc) * amp * 0.55, 0.26);
+        _setKBArmW("Right_arm_026_42", 0.56, -0.06 + Math.sin(_cyc) * amp * 0.55, 0.26);
         _setKB("Hips_02_6", 0.06 * _spd, Math.sin(_cyc) * 0.08, Math.sin(_cyc) * 0.04, 0.22);
         _setKB("Spine_03_7", 0.08 * _spd, -Math.sin(_cyc) * 0.06, 0, 0.2);
         _setKB("Head_06_10", -0.05 * _spd, Math.sin(_cyc) * 0.04, 0, 0.2);
@@ -3854,8 +3891,8 @@
         _setKB("Right_leg_0156_203", 0, 0, -0.03, 0.16);
         _setKB("Left_knee_0161_209", 0, 0, 0, 0.16);
         _setKB("Right_knee_0157_204", 0, 0, 0, 0.16);
-        _setKB("Left_arm_01_70", br * 0.04, 0, -1.05, 0.16);
-        _setKB("Right_arm_026_42", -br * 0.04, 0, 1.05, 0.16);
+        _setKBArmW("Left_arm_01_70", -0.54 - br * 0.03, -0.10, 0.20);
+        _setKBArmW("Right_arm_026_42", 0.54 + br * 0.03, -0.10, 0.20);
         _setKB("Hips_02_6", 0, 0, br * 0.015, 0.12);
         _setKB("Spine_03_7", br * 0.025, 0, 0, 0.14);
         _setKB("Head_06_10", br * 0.02, Math.sin(elapsed * 0.8) * 0.09, 0, 0.14);
