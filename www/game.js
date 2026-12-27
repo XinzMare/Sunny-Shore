@@ -5470,6 +5470,9 @@
           explodeAt(b.mesh.position.x, gy + 0.25, b.mesh.position.z, false);
           sfxUlt();
           scene.remove(b.mesh);
+          b.mesh.traverse(function (o) {
+            if (o.isMesh) { o.geometry.dispose(); if (o.material) o.material.dispose(); }
+          });
           bombs.splice(i, 1);
         } else {
           b.bounces++;
@@ -5498,8 +5501,13 @@
       const gh = ghosts[i];
       gh.t += dt;
       gh.mesh.material.opacity = 0.42 * Math.max(0, 1 - gh.t / 0.34);
-      gh.mesh.scale.setScalar(1 + gh.t * 0.7);
-      if (gh.t > 0.34) { scene.remove(gh.mesh); ghosts.splice(i, 1); }
+      const gs = 1 + gh.t * 0.7;
+      gh.mesh.scale.set(0.85 * gs, 1.75 * gs, 0.85 * gs);
+      if (gh.t > 0.34) {
+        scene.remove(gh.mesh);
+        gh.mesh.geometry.dispose(); gh.mesh.material.dispose();
+        ghosts.splice(i, 1);
+      }
     }
   }
   // --- Keadaan animasi aksi (kombo/skill/ulti) ---
@@ -5882,8 +5890,8 @@
     // Jam di HUD
     const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
     const ph = phaseName(h);
-    const iconEl = document.getElementById("time-icon");
-    const labelEl = document.getElementById("time-label");
+    const iconEl = window._hkTimeIcon || (window._hkTimeIcon = document.getElementById("time-icon"));
+    const labelEl = window._hkTimeLabel || (window._hkTimeLabel = document.getElementById("time-label"));
     if (iconEl) iconEl.textContent = ph[1];
     if (labelEl) labelEl.textContent = ph[0] + " " + String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
     if (typeof grassUniforms !== "undefined") {
@@ -7065,7 +7073,7 @@
           const fk = v.t / v.dur;
           v.mesh.scale.setScalar(0.4 + fk * v.maxScale);
           v.mesh.material.opacity = 0.85 * (1 - fk);
-          if (fk >= 1) { scene.remove(v.mesh); vfxList.splice(i, 1); }
+          if (fk >= 1) { scene.remove(v.mesh); v.mesh.geometry.dispose(); v.mesh.material.dispose(); vfxList.splice(i, 1); }
           continue;
         }
         if (v.spin) v.mesh.rotation.z += v.spin * dt;
