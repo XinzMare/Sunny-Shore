@@ -1832,13 +1832,64 @@
     const pz = -5.5;
     const startPx = shorelineX(pz) - 0.8;
     pier.position.set(startPx, 0.55, pz);
-    pierBounds = { xMin: startPx - 0.25, xMax: startPx + 8.5, zMin: pz - 1.15, zMax: pz + 1.15, yTop: 0.64 };
+    pierBounds = { xMin: startPx - 2.6, xMax: startPx + 8.5, zMin: pz - 1.15, zMax: pz + 1.15, yTop: 0.64,
+                   rampX0: startPx - 2.6, rampX1: startPx + 0.4 };
     circleColliders.push({ x: startPx + 8.1, z: pz - 0.95, r: 0.28 }); // end lantern post
     // Deck planks
     const deck = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.18, 2.2), sharedWoodMat);
     deck.position.set(4.25, 0, 0);
     deck.castShadow = true; deck.receiveShadow = true;
     pier.add(deck);
+    // Ramp papan miring dari pasir naik ke dek: dermaga menyatu ke tanah,
+    // tidak lagi melayang dengan celah di ujung daratnya.
+    const rampLen = 3.1;
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(rampLen, 0.14, 2.0), sharedWoodMat);
+    ramp.position.set(-1.15, -0.30, 0);
+    ramp.rotation.z = Math.atan2(0.60, rampLen);
+    ramp.castShadow = true; ramp.receiveShadow = true;
+    pier.add(ramp);
+    // Balok penopang di bawah ramp + undakan batu di kaki ramp
+    [-2.35, -1.2].forEach(function (rx) {
+      [-0.85, 0.85].forEach(function (oz) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 1.1, 6), darkWoodMat);
+        post.position.set(rx, -0.75, oz);
+        post.castShadow = true;
+        pier.add(post);
+      });
+    });
+    const stepStone = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.45, 0.22, 9),
+      new THREE.MeshLambertMaterial({ map: sharedStoneTex }));
+    stepStone.position.set(-2.85, -0.52, 0);
+    stepStone.receiveShadow = true; stepStone.castShadow = true;
+    pier.add(stepStone);
+    // Pagar tali di kedua sisi dek dermaga
+    const ropeMat = new THREE.MeshLambertMaterial({ color: 0xd8c49a });
+    [1.2, 3.4, 5.6, 7.8].forEach(function (px) {
+      [-1.02, 1.02].forEach(function (oz) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.85, 6), darkWoodMat);
+        post.position.set(px, 0.48, oz);
+        post.castShadow = true;
+        pier.add(post);
+      });
+    });
+    [2.3, 4.5, 6.7].forEach(function (px) {
+      [-1.02, 1.02].forEach(function (oz) {
+        const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 2.25, 5), ropeMat);
+        rope.rotation.z = Math.PI / 2 - 0.06;
+        rope.position.set(px, 0.82, oz);
+        pier.add(rope);
+      });
+    });
+    // Pelampung penyelamat di tiang lampu ujung dermaga
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.10, 8, 18),
+      new THREE.MeshLambertMaterial({ color: 0xffffff }));
+    ring.position.set(8.1, 1.45, -0.80);
+    ring.castShadow = true;
+    pier.add(ring);
+    const ringStripe = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.105, 8, 6, 1.2),
+      new THREE.MeshLambertMaterial({ color: 0xe86452 }));
+    ringStripe.position.copy(ring.position);
+    pier.add(ringStripe);
     // Support posts
     const postGeo = new THREE.CylinderGeometry(0.14, 0.16, 2.6, 6);
     [0.5, 3.0, 5.5, 8.1].forEach((px) => {
@@ -1869,6 +1920,236 @@
     boat.add(inner);
     pier.add(boat);
     beachWorld.add(pier);
+  })();
+
+  // ------------------------------------------------------------------
+  // Detail dunia per zona: objek dipilih mengikuti lingkungannya —
+  // pantai (istana pasir, kerang, kayu apung), dermaga (pancing, peti
+  // ikan, gulungan tali), kebun cottage (petak bunga, kotak surat,
+  // jemuran), jalan setapak (lampu taman, papan penunjuk), sakura
+  // (lentera batu, tikar piknik), lembah kincir (gerobak jerami).
+  // ------------------------------------------------------------------
+  (function buildWorldDetails() {
+    const sandMat = new THREE.MeshLambertMaterial({ color: 0xe8cf9e });
+    const stoneMat2 = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
+    function put(mesh, x, z, yOff, ry) {
+      mesh.position.set(x, getTerrainHeight(x, z) + (yOff || 0), z);
+      if (ry) mesh.rotation.y = ry;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      beachWorld.add(mesh);
+      return mesh;
+    }
+    // --- Pantai: istana pasir dekat payung pantai ---
+    (function sandcastle() {
+      const x = shorelineX(10) - 2.2, z = 10.5;
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.05, 0.5, 9), sandMat);
+      base.position.y = 0.25; g.add(base);
+      [[-0.55, -0.4, 0.95], [0.55, -0.35, 0.75], [0, 0.45, 1.15]].forEach(function (t) {
+        const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, t[2], 8), sandMat);
+        tower.position.set(t[0], t[2] / 2 + 0.3, t[1]); g.add(tower);
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.4, 8), sandMat);
+        cone.position.set(t[0], t[2] + 0.5, t[1]); g.add(cone);
+      });
+      const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.55, 5), darkWoodMat);
+      flagPole.position.set(0, 1.85, 0.45); g.add(flagPole);
+      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.02),
+        new THREE.MeshLambertMaterial({ color: 0xe86452 }));
+      flag.position.set(0.18, 1.98, 0.45); g.add(flag);
+      put(g, x, z, 0, 0.6);
+      circleColliders.push({ x: x, z: z, r: 1.0 });
+      // Ember & sekop kecil di sampingnya
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.13, 0.26, 9),
+        new THREE.MeshLambertMaterial({ color: 0x4ea6f5 }));
+      put(bucket, x + 1.25, z + 0.5, 0.13);
+    })();
+    // --- Pantai: kerang & bintang laut tersebar di garis air ---
+    (function shells() {
+      const shellMat = new THREE.MeshLambertMaterial({ color: 0xffd9e8 });
+      const starMat = new THREE.MeshLambertMaterial({ color: 0xff9e5e });
+      for (let i = 0; i < 26; i++) {
+        const z = -46 + i * 3.8 + Math.random() * 2;
+        const x = shorelineX(z) - 0.7 - Math.random() * 1.6;
+        if (distToRail(x, z) < 2.6) continue;
+        const isStar = i % 4 === 0;
+        const m = new THREE.Mesh(
+          isStar ? new THREE.CylinderGeometry(0.20, 0.24, 0.07, 5) : new THREE.SphereGeometry(0.13, 8, 6),
+          isStar ? starMat : shellMat);
+        m.scale.y = isStar ? 1 : 0.45;
+        put(m, x, z, 0.05, Math.random() * 3);
+      }
+      // Kayu apung terdampar
+      [[shorelineX(-22) - 1.8, -22, 0.7], [shorelineX(30) - 2.0, 30, -0.4]].forEach(function (d) {
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.20, 2.6, 7),
+          new THREE.MeshLambertMaterial({ color: 0xcbb59a }));
+        log.rotation.z = Math.PI / 2;
+        put(log, d[0], d[1], 0.16, d[2]);
+        circleColliders.push({ x: d[0], z: d[1], r: 0.7 });
+      });
+    })();
+    // --- Dermaga: peti ikan, gulungan tali, joran pancing ---
+    (function pierProps() {
+      const pz = -5.5, startPx = shorelineX(pz) - 0.8;
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.5, 0.72), sharedWoodMat);
+      crate.position.set(startPx + 6.9, 0.89, pz + 0.72);
+      crate.rotation.y = 0.3; crate.castShadow = true;
+      beachWorld.add(crate);
+      const fish = new THREE.Mesh(new THREE.SphereGeometry(0.20, 8, 6),
+        new THREE.MeshLambertMaterial({ color: 0x9fd4e8 }));
+      fish.scale.set(1.6, 0.55, 0.7);
+      fish.position.set(startPx + 6.9, 1.18, pz + 0.72);
+      beachWorld.add(fish);
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.09, 7, 16),
+        new THREE.MeshLambertMaterial({ color: 0xd8c49a }));
+      coil.rotation.x = Math.PI / 2;
+      coil.position.set(startPx + 2.0, 0.70, pz - 0.75);
+      beachWorld.add(coil);
+      // Joran bersandar di pagar tali
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.026, 2.3, 5), darkWoodMat);
+      rod.position.set(startPx + 7.6, 1.25, pz + 1.05);
+      rod.rotation.z = -0.85; rod.rotation.x = 0.25;
+      beachWorld.add(rod);
+      circleColliders.push({ x: startPx + 6.9, z: pz + 0.72, r: 0.55 });
+    })();
+    // --- Kebun cottage: petak bunga, kotak surat, jemuran, batu pijakan ---
+    (function cottageGarden() {
+      const bloomMats = [0xff8fb3, 0xffd166, 0xc39bff, 0xff7d6b, 0xffffff].map(function (c) {
+        return new THREE.MeshLambertMaterial({ color: c });
+      });
+      const leafMat = new THREE.MeshLambertMaterial({ map: sharedFoliageTex, color: 0x62bd4c });
+      [[cottage.x + 4.6, cottage.z - 2.6], [cottage.x + 4.6, cottage.z + 0.2], [cottage.x - 1.5, cottage.z + 4.3]].forEach(function (bed) {
+        const soil = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.22, 1.1),
+          new THREE.MeshLambertMaterial({ color: 0x6e4f33 }));
+        put(soil, bed[0], bed[1], 0.11, 0.1);
+        for (let i = 0; i < 9; i++) {
+          const fx = bed[0] - 1 + (i % 3) * 1.0, fz = bed[1] - 0.3 + Math.floor(i / 3) * 0.3;
+          const bush = new THREE.Mesh(new THREE.SphereGeometry(0.20, 8, 6), leafMat);
+          put(bush, fx, fz, 0.32);
+          const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.10, 7, 6), bloomMats[i % 5]);
+          put(bloom, fx, fz, 0.50);
+        }
+      });
+      // Kotak surat di tepi jalan setapak
+      const mx = pathCenterX(3.2) + 1.9, mz = 3.2;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.05, 0.11), darkWoodMat);
+      put(post, mx, mz, 0.52);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.34, 0.36),
+        new THREE.MeshLambertMaterial({ color: 0xe86452 }));
+      put(box, mx, mz, 1.18, -0.5);
+      circleColliders.push({ x: mx, z: mz, r: 0.35 });
+      // Jemuran di samping cottage
+      const jx = cottage.x - 4.8, jz = cottage.z - 1.0;
+      [-1.6, 1.6].forEach(function (off) {
+        const p2 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.1, 6), darkWoodMat);
+        put(p2, jx, jz + off, 1.05);
+      });
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 3.2, 4),
+        new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      line.rotation.x = Math.PI / 2;
+      put(line, jx, jz, 2.02);
+      [[-0.9, 0xffffff], [0.1, 0xffb5c8], [1.0, 0xa6e1ff]].forEach(function (c) {
+        const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.85, 0.75),
+          new THREE.MeshLambertMaterial({ color: c[1], side: THREE.DoubleSide }));
+        put(cloth, jx, jz + c[0], 1.58);
+      });
+      // Batu pijakan dari cottage menuju dermaga
+      for (let i = 0; i < 6; i++) {
+        const t = i / 5;
+        const sx = (cottage.x + 5.2) + ((shorelineX(-5.5) - 3.6) - (cottage.x + 5.2)) * t;
+        const sz = (cottage.z + 1.0) + (-5.5 - (cottage.z + 1.0)) * t + Math.sin(t * 5) * 0.35;
+        if (distToRail(sx, sz) < 2.4) continue;
+        const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.10, 8), stoneMat2);
+        put(stone, sx, sz, 0.05, Math.random() * 3);
+      }
+    })();
+    // --- Jalan setapak: lampu taman menyala malam hari ---
+    (function pathLamps() {
+      [-30, -18, 14, 26, 40].forEach(function (z) {
+        const x = pathCenterX(z) + 2.1;
+        if (distToRail(x, z) < 2.7) return;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.0, 6), darkWoodMat);
+        put(post, x, z, 1.0);
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.36, 0.30),
+          new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow }));
+        windowMats.push(lamp.material);
+        put(lamp, x, z, 2.12);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.26, 4), darkWoodMat);
+        put(cap, x, z, 2.42, Math.PI / 4);
+        circleColliders.push({ x: x, z: z, r: 0.30 });
+      });
+    })();
+    // --- Sakura: lentera batu & tikar piknik ---
+    (function sakuraCorner() {
+      [[-19.2, -25.8], [-22.0, -21.4]].forEach(function (lp) {
+        const g = new THREE.Group();
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.22, 0.5), stoneMat2);
+        base.position.y = 0.11; g.add(base);
+        const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.75, 6), stoneMat2);
+        pillar.position.y = 0.58; g.add(pillar);
+        const lampBox = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.36, 0.42),
+          new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow }));
+        windowMats.push(lampBox.material);
+        lampBox.position.y = 1.12; g.add(lampBox);
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.34, 4), stoneMat2);
+        roof.rotation.y = Math.PI / 4;
+        roof.position.y = 1.46; g.add(roof);
+        put(g, lp[0], lp[1], 0, 0.4);
+        circleColliders.push({ x: lp[0], z: lp[1], r: 0.42 });
+      });
+      const blanket = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.05, 1.7),
+        new THREE.MeshLambertMaterial({ color: 0xffb5c8 }));
+      put(blanket, -18.6, -22.6, 0.06, 0.5);
+      const basket = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.38, 0.4), sharedWoodMat);
+      put(basket, -18.2, -22.9, 0.24, 0.5);
+    })();
+    // --- Lembah kincir: gerobak jerami ---
+    (function hayCart() {
+      const x = -44, z = 8;
+      const g = new THREE.Group();
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.18, 1.5), sharedWoodMat);
+      bed.position.y = 0.85; g.add(bed);
+      [-1.05, 1.05].forEach(function (ox) {
+        const side = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.55, 1.5), sharedWoodMat);
+        side.position.set(ox, 1.18, 0); g.add(side);
+      });
+      [-0.62, 0.62].forEach(function (oz) {
+        const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.09, 7, 16), darkWoodMat);
+        wheel.position.set(0, 0.52, oz > 0 ? 0.85 : -0.85);
+        g.add(wheel);
+      });
+      const hay = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8),
+        new THREE.MeshLambertMaterial({ color: 0xe8c46a }));
+      hay.scale.set(1.25, 0.75, 0.85);
+      hay.position.y = 1.45; g.add(hay);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.9, 5), darkWoodMat);
+      shaft.rotation.z = Math.PI / 2 - 0.35;
+      shaft.position.set(1.9, 0.55, 0); g.add(shaft);
+      put(g, x, z, 0, 0.8);
+      circleColliders.push({ x: x, z: z, r: 1.5 });
+    })();
+    // --- Padang selatan: sumur batu dekat gazebo piknik ---
+    (function well() {
+      const x = -13.5, z = 49;
+      const g = new THREE.Group();
+      const ringW = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 0.85, 10, 1, true), stoneMat2);
+      ringW.position.y = 0.42; g.add(ringW);
+      const water = new THREE.Mesh(new THREE.CircleGeometry(0.78, 12),
+        new THREE.MeshLambertMaterial({ color: 0x2d9fa8 }));
+      water.rotation.x = -Math.PI / 2;
+      water.position.y = 0.62; g.add(water);
+      [-0.85, 0.85].forEach(function (ox) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1.9, 0.13), darkWoodMat);
+        post.position.set(ox, 0.95, 0); g.add(post);
+      });
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(1.35, 0.7, 4),
+        new THREE.MeshLambertMaterial({ map: sharedTerracottaTex }));
+      roof.rotation.y = Math.PI / 4;
+      roof.position.y = 2.25; g.add(roof);
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.16, 0.3, 8), sharedWoodMat);
+      bucket.position.set(0, 1.25, 0); g.add(bucket);
+      put(g, x, z, 0, 0.3);
+      circleColliders.push({ x: x, z: z, r: 1.05 });
+    })();
   })();
 
   // Coastal wooden fence curving along the dirt path near the cottage
@@ -4533,7 +4814,12 @@
       if (pierBounds &&
           player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
           player.position.z >= pierBounds.zMin && player.position.z <= pierBounds.zMax) {
-        groundY = Math.max(groundY, pierBounds.yTop);
+        if (player.position.x < pierBounds.rampX1) {
+          const rt = Math.min(1, Math.max(0, (player.position.x - pierBounds.rampX0) / (pierBounds.rampX1 - pierBounds.rampX0)));
+          groundY = Math.max(groundY, 0.04 + rt * (pierBounds.yTop - 0.04));
+        } else {
+          groundY = Math.max(groundY, pierBounds.yTop);
+        }
       }
     }
     if (!state.grounded) {
