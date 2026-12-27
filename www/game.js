@@ -1069,6 +1069,34 @@
     carGroup.position.copy(pC);
     carGroup.lookAt(pCNext);
 
+    // Kereta solid: pemain tidak bisa menembus loko/gerbong.
+    // Kapsul tabrakan mengikuti arah rel di titik kereta.
+    if (currentDim === "beach" && !isSitting) {
+      const bodies = [
+        { p: pL, pn: pLNext, half: 2.3 },
+        { p: pC, pn: pCNext, half: 2.1 }
+      ];
+      for (let bi = 0; bi < bodies.length; bi++) {
+        const b = bodies[bi];
+        let tx = b.pn.x - b.p.x, tz = b.pn.z - b.p.z;
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl; tz /= tl;
+        const dx = player.position.x - b.p.x;
+        const dz = player.position.z - b.p.z;
+        const along = Math.max(-b.half, Math.min(b.half, dx * tx + dz * tz));
+        const cx = b.p.x + tx * along, cz = b.p.z + tz * along;
+        let px = player.position.x - cx, pz = player.position.z - cz;
+        const pd = Math.hypot(px, pz);
+        const minD = 1.18;
+        if (pd < minD && Math.abs(player.position.y - b.p.y) < 2.2) {
+          if (pd < 0.001) { px = -tz; pz = tx; }
+          const push = (minD - pd) / Math.max(pd, 0.001);
+          player.position.x += px * push;
+          player.position.z += pz * push;
+        }
+      }
+    }
+
     // True Wheel Rotation synced to exact linear travel distance!
     const distMoved = trainSpeed * dt;
     trainWheelAngle += distMoved / 0.50;
@@ -2543,7 +2571,7 @@
       geo.computeVertexNormals();
       return geo;
     }
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
     // [x, z, radius, tinggi] — semua jauh di luar area main & rel
     const ranges = [
       [-185, -120, 85, 52], [-205, -30, 95, 62], [-195, 70, 88, 55], [-170, 150, 80, 46],
@@ -3883,6 +3911,7 @@
   // lengannya lurus kaku seperti tegang, jadi ditambah ayunan,
   // tekukan siku rileks, dan napas idle yang halus.
   const kleeBones = {};
+  const kleeClipBones = {}; // nama klip -> Set nama tulang yang dianimasikan
   let armPhase = 0, armAmp = 0, armWeight = 1;
   let sitWeight = 0, lastSeatH = 0.49, lastSitMs = 0;
   const _bq1 = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bq3 = new THREE.Quaternion();
@@ -4067,6 +4096,16 @@
         window._hkActions = kleeActions;
         clips.forEach(function (clip) {
           kleeActions[clip.name] = kleeMixer.clipAction(clip);
+        });
+        Object.keys(kleeBones).forEach(function (k) {
+          kleeBones[k].userData.restQ = kleeBones[k].quaternion.clone();
+        });
+        Object.keys(kleeActions).forEach(function (name) {
+          const set = {};
+          kleeActions[name].getClip().tracks.forEach(function (tr) {
+            set[tr.name.split(".")[0]] = true;
+          });
+          kleeClipBones[name] = set;
         });
 
         charRoot.add(model);
@@ -5066,6 +5105,13 @@
     } else if (glbLoaded && kleeMixer) {
       // Animasi Klee dari klee_animasi.glb
       kleeMixer.update(dt);
+      // Pulihkan tulang yang tidak dianimasikan klip aktif ke pose
+      // istirahat, supaya rotasi prosedural tidak menumpuk & berputar.
+      const _animSet = kleeClipBones[kleeCurAnim] || {};
+      Object.keys(kleeBones).forEach(function (k) {
+        const b = kleeBones[k];
+        if (b.userData.restQ && !_animSet[b.name]) b.quaternion.copy(b.userData.restQ);
+      });
       const moving = actualSpeed > 0.35;
       const running = actualSpeed > 3.9 || (kleeCurAnim === "Lari" && actualSpeed > 3.3);
       let target = "Idle", once = false, fade = 0.22;

@@ -561,6 +561,26 @@
     font-size: 13px; font-style: italic; font-weight: 600; color: rgba(255,255,255,0.95);
     text-shadow: 0 1px 7px rgba(24,80,140,0.6); pointer-events: none;
   }
+  @media (max-height: 520px) {
+    .mm-panel {
+      right: max(12px, env(safe-area-inset-right)); width: min(308px, 52vw);
+      max-height: calc(100dvh - 20px); overflow-y: auto;
+      padding: 14px 16px 12px; gap: 8px; border-radius: 24px;
+    }
+    .mm-title-main { font-size: 32px; }
+    .mm-title-sub { font-size: 11.5px; margin-top: 2px; }
+    .mm-btn { padding: 9px 14px; border-radius: 16px; gap: 10px; }
+    #mm-play { padding: 11px 14px; }
+    #mm-play .mm-btn-lb { font-size: 18px; }
+    .mm-btn .mm-btn-lb { font-size: 15.5px; }
+    .mm-btn .mm-btn-ic { width: 32px; height: 32px; border-radius: 10px; }
+    .mm-tagline { display: none; }
+    .mm-topbar { top: 10px; left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right)); }
+    .mm-prof-img { width: 38px; height: 38px; }
+    .mm-icon-btn { width: 38px; height: 38px; }
+    .mm-bottomleft { left: max(12px, env(safe-area-inset-left)); bottom: 10px; }
+    .mm-chip-btn { padding: 7px 12px; font-size: 12px; }
+  }
   @media (max-width: 640px) {
     .mm-panel {
       right: 50%; top: auto; bottom: 64px; transform: translateX(50%);
