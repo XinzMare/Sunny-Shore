@@ -183,6 +183,12 @@
   const neonWorld = new THREE.Group();
   neonWorld.visible = false;
   scene.add(neonWorld);
+  const parkWorld = new THREE.Group();
+  parkWorld.visible = false;
+  scene.add(parkWorld);
+  const parkReturnPortalPos = { x: 0.0, z: 26.0 };
+  let parkReturnRing = null;
+  let parkMotes = null;
   let currentDim = "beach"; // "beach" | "town" | "neon"
   let portalCooldown = 0;
   // Interactive Seat Registry (all chairs & benches across all dimensions!)
@@ -2519,7 +2525,89 @@
     }
   }
 
-  // Smooth Diegetic Portal Transition (walk-in portal only, scales cleanly to many dimensions!)
+  // ------------------------------------------------------------------
+  // Dimension 4: Taman Fantasi (stylized_park.glb — 19.06 MB, 11 meshes)
+  // Fully culled (parkWorld.visible = false) when outside for 0 FPS cost!
+  // ------------------------------------------------------------------
+  (function buildParkBase() {
+    const pBase = new THREE.Mesh(
+      new THREE.PlaneGeometry(240, 240),
+      new THREE.MeshLambertMaterial({ color: 0x3f8f46 })
+    );
+    pBase.rotation.x = -Math.PI / 2;
+    pBase.position.y = -0.02;
+    pBase.receiveShadow = true;
+    parkWorld.add(pBase);
+
+    // Floating golden forest motes (1 instanced draw call!)
+    const pmGeo = new THREE.OctahedronGeometry(0.14, 0);
+    const pmMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.85 });
+    parkMotes = new THREE.InstancedMesh(pmGeo, pmMat, 45);
+    const pmData = [];
+    for (let i = 0; i < 45; i++) {
+      pmData.push({
+        x: (Math.random() - 0.5) * 52,
+        y: 1.2 + Math.random() * 8.5,
+        z: (Math.random() - 0.5) * 52,
+        sp: 0.4 + Math.random() * 0.5,
+        ph: Math.random() * Math.PI * 2
+      });
+    }
+    parkMotes.userData.pData = pmData;
+    parkWorld.add(parkMotes);
+
+    // Return Portal to Sakura Hills at South Park Entrance
+    const prp = createDimensionPortal(0x34d399, 0xfde68a, 0x2d5e48);
+    prp.group.position.set(parkReturnPortalPos.x, 0.0, parkReturnPortalPos.z);
+    parkWorld.add(prp.group);
+    parkReturnRing = prp.ring;
+  })();
+
+  if (typeof THREE.GLTFLoader === "function") {
+    try {
+      const pLoader = new THREE.GLTFLoader();
+      pLoader.load("./assets/stylized_park.glb", function (gltf) {
+        const pg = gltf.scene;
+        const pBox = new THREE.Box3().setFromObject(pg);
+        const pSize = new THREE.Vector3();
+        const pCenter = new THREE.Vector3();
+        pBox.getSize(pSize);
+        pBox.getCenter(pCenter);
+        const maxH = Math.max(pSize.x, pSize.z, 1);
+        const psc = 66.0 / maxH;
+        pg.scale.setScalar(psc);
+        pg.position.set(
+          -pCenter.x * psc,
+          -pBox.min.y * psc - 0.85, // seat park terrain flush into emerald floor — zero floating edge!
+          -pCenter.z * psc
+        );
+        pg.traverse(function (o) {
+          if (o.isMesh) {
+            o.castShadow = false; // Lightweight for Helio G88
+            o.receiveShadow = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach(function (m) {
+                if (m.map) {
+                  m.map.encoding = THREE.sRGBEncoding;
+                  m.map.anisotropy = _maxAniso;
+                }
+                if ("roughness" in m) m.roughness = Math.max(m.roughness || 0.72, 0.72);
+              });
+            }
+          }
+        });
+        parkWorld.add(pg);
+      }, undefined, function (err) {
+        console.warn("Park GLB error:", err);
+        showToast("Gagal muat Taman Fantasi GLB");
+      });
+    } catch (e) {
+      console.warn("Park load error:", e);
+    }
+  }
+
+    // Smooth Diegetic Portal Transition (walk-in portal only, scales cleanly to many dimensions!)
   let portalTransitioning = false;
   function switchDimension(targetDim) {
     if (targetDim === currentDim || portalTransitioning) return;
@@ -2535,6 +2623,7 @@
       beachWorld.visible = (currentDim === "beach");
       townWorld.visible = (currentDim === "town");
       neonWorld.visible = (currentDim === "neon");
+      parkWorld.visible = (currentDim === "park");
       if (currentDim === "town") {
         if (prevDim === "neon") {
           player.position.set(0, TOWN_ROAD_Y, -52.0);
@@ -2547,6 +2636,12 @@
         }
         showToast("Sakura Hills");
         { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌸 Sakura Hills"; }
+      } else if (currentDim === "park") {
+        player.position.set(0, 0.0, 22.0);
+        player.rotation.y = Math.PI; // Face North toward Taman Fantasi centerpiece!
+        state.camYaw = Math.PI;
+        showToast("Taman Fantasi");
+        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌳 Taman Fantasi"; }
       } else if (currentDim === "neon") {
         player.position.set(0, NEON_ROAD_Y, 29.0);
         player.rotation.y = Math.PI; // Face North toward Neon Skyline Plaza!
@@ -2561,7 +2656,14 @@
         { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🏖️ Pantai Sunny Shore"; }
       }
       // Dimension-specific anime atmosphere & color grading (zero extra cost!)
-      if (currentDim === "neon") {
+      if (currentDim === "park") {
+      miniCtx.fillStyle = "#2d6e3f";
+      miniCtx.fillRect(0, 0, w, h);
+      miniCtx.fillStyle = "#4caf68";
+      miniCtx.beginPath(); miniCtx.arc(cx - px * scale, cy - pz * scale, 22 * scale, 0, Math.PI * 2); miniCtx.fill();
+      miniCtx.fillStyle = "#fde68a";
+      miniCtx.beginPath(); miniCtx.arc(cx + (parkReturnPortalPos.x - px) * scale, cy + (parkReturnPortalPos.z - pz) * scale, 4.0, 0, Math.PI * 2); miniCtx.fill();
+    } else if (currentDim === "neon") {
         skyDome.visible = false;
         scene.background = new THREE.Color(0x0f1630);
         scene.fog.color.setHex(0x141d3d);
@@ -2574,6 +2676,19 @@
         rimLight.color.setHex(0xe879f9);
         rimLight.intensity = 0.90;
         renderer.toneMappingExposure = 1.06;
+      } else if (currentDim === "park") {
+        skyDome.visible = true;
+        scene.background = null;
+        scene.fog.color.setHex(0x89d6b8);
+        scene.fog.density = 0.0038;
+        hemiLight.color.setHex(0x9ce8d2);
+        hemiLight.groundColor.setHex(0x3f7536);
+        hemiLight.intensity = 0.56;
+        sunLight.color.setHex(0xffe7b3);
+        sunLight.intensity = 1.24;
+        rimLight.color.setHex(0xa7f3d0);
+        rimLight.intensity = 0.34;
+        renderer.toneMappingExposure = 0.96;
       } else if (currentDim === "town") {
         skyDome.visible = true;
         scene.background = null;
@@ -3010,10 +3125,7 @@
   const kWorldRest = {};
   const kWorldRestInv = {};
   let ANIME_ANIMS = {};
-  fetch("./assets/anime_anims_hd.json")
-    .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then(function (data) { ANIME_ANIMS = data; })
-    .catch(function (err) { console.warn("Anim JSON load error:", err); showToast("Gagal muat animasi: " + err.message); });
+  // (Klee uses smooth built-in procedural + klee_vmd bone animation!)
   let curAnimName = "Breathing Idle";
   let prevAnimName = "Breathing Idle";
   let animTime = 0;
@@ -3048,11 +3160,11 @@
   if (typeof THREE.GLTFLoader === "function") {
     const loader = new THREE.GLTFLoader();
     try {
-      loader.load("./assets/hikari.glb", function (gltf) {
+      loader.load("./assets/klee.glb", function (gltf) {
         const model = gltf.scene;
         // Exact GLB bounds verified directly from mesh accessors: Y [0.000, 1.652m]
         // (Avoid Box3.setFromObject on SkinnedMesh in Three.js r128 — can return NaN/huge bounds!)
-        model.scale.setScalar(0.96); // exact ~1.58m anime height!
+        model.scale.setScalar(0.0118); // exact ~1.43m cute Klee height!
         model.position.set(0, 0, 0); // feet planted directly at Y = 0!
 
         model.traverse(function (obj) {
@@ -3082,20 +3194,22 @@
 
         model.updateMatrixWorld(true);
         const wanted = [
-          "Hips_108", "Spine_99", "Chest_98", "Neck_59", "Head_58",
-          "Left shoulder_78", "Left arm_77", "Left elbow_76", "Left wrist_75",
-          "Right shoulder_97", "Right arm_96", "Right elbow_95", "Right wrist_94",
-          "Left leg_103", "Left knee_102", "Left ankle_101", "Left toe_100",
-          "Right leg_107", "Right knee_106", "Right ankle_105", "Right toe_104"
+          "Hips_02_6", "Spine_03_7", "Chest_04_8", "Neck_05_9", "Head_06_10",
+          "Left_shoulder_00_69", "Right_shoulder_025_41",
+          "Left_arm_01_70", "Right_arm_026_42",
+          "Left_elbow_047_73", "Right_elbow_028_45",
+          "Left_wrist_049_76", "Right_wrist_030_48",
+          "Left_leg_0140_208", "Right_leg_0156_203",
+          "Left_knee_0161_209", "Right_knee_0157_204",
+          "+HatB_CB_A01_065_97", "+BagB_CB_A01_066_99"
         ];
         model.traverse(function (obj) {
-          if (obj.name && wanted.indexOf(obj.name) !== -1) {
-            kBones[obj.name] = obj;
-            kRest[obj.name] = obj.quaternion.clone();
-            const wq = new THREE.Quaternion();
-            obj.getWorldQuaternion(wq);
-            kWorldRest[obj.name] = wq;
-            kWorldRestInv[obj.name] = wq.clone().invert();
+          if (obj.name) {
+            const norm = obj.name.replace(/\s+/g, "_");
+            if (wanted.indexOf(norm) !== -1) {
+              kBones[norm] = obj;
+              kRest[norm] = obj.quaternion.clone();
+            }
           }
         });
 
@@ -3114,8 +3228,9 @@
           charRoot.add(window._hkFallbackGroup);
         }
         window._hkGlbModel = model;
-        window._hkUseGlb = false; // Default to 100% visible procedural anime HIKARI on Mali-G52!
-        model.visible = false;
+        window._hkUseGlb = true; // Default to Klee 3D GLB (20 core joints)!
+        model.visible = true;
+        window._hkFallbackGroup.visible = false;
         if (_hkMeshes > 0) {
           charRoot.add(model);
           glbLoaded = true;
@@ -3123,7 +3238,7 @@
         const _glErr = renderer.getContext ? renderer.getContext().getError() : -1;
         const _dbgEl = document.getElementById("hk-dbg");
         if (_dbgEl) _dbgEl.textContent = "GLB: " + _hkMeshes + "m " + _hkBones + "t err:" + _glErr;
-        showToast("HIKARI siap! (Ganti ke GLB di menu Dunia)");
+        showToast("Klee aktif (" + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
       }, undefined, function (err) {
         console.warn("Anime GLB load error:", err); showToast("Gagal muat HIKARI: " + (err && err.message ? err.message : err)); const _de = document.getElementById("hk-dbg"); if (_de) _de.textContent = "GLB ERR: " + (err && err.message ? err.message : err);
       });
@@ -3384,7 +3499,7 @@
   function applyWeatherState() {
     const wp = weatherPresets[weatherIdx];
     const tp = timePresets[timeIdx];
-    const baseFog = (currentDim === "neon") ? 0.0062 : (currentDim === "town" ? 0.0032 : 0.0036);
+    const baseFog = (currentDim === "neon") ? 0.0062 : (currentDim === "park" ? 0.0038 : (currentDim === "town" ? 0.0032 : 0.0036));
     scene.fog.density = baseFog * wp.fogMul;
     const baseSun = (currentDim === "neon") ? 1.25 : tp.sunInt;
     sunLight.intensity = baseSun * wp.sunMul;
@@ -3683,7 +3798,10 @@
 
     if (!isSitting && (mag > 0.08 || state.dashTimer > 0)) {
       let nextX, nextZ, blocked = false;
-      if (currentDim === "town") {
+      if (currentDim === "park") {
+        nextX = Math.max(-32, Math.min(32, player.position.x + mx * dt));
+        nextZ = Math.max(-32, Math.min(32, player.position.z + mz * dt));
+      } else if (currentDim === "town") {
         nextX = Math.max(-33, Math.min(33, player.position.x + mx * dt));
         nextZ = Math.max(-59, Math.min(34, player.position.z + mz * dt));
         for (let i = 0; i < townCircleColliders.length; i++) {
@@ -3843,7 +3961,58 @@
         if (armR) armR.rotation.x = Math.sin(_cyc) * 0.55 * _spd;
       }
       if (head) head.rotation.y = Math.sin(elapsed * 1.4) * 0.08;
-    } else if (glbLoaded && clipObj) {
+    } else if (glbLoaded) {
+      function _setKB(bn, rx, ry, rz, bl) {
+        const b = kBones[bn], rq = kRest[bn];
+        if (!b || !rq) return;
+        _animTmp.setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
+        _animQ.copy(rq).multiply(_animTmp);
+        b.quaternion.slerp(_animQ, bl === undefined ? 0.22 : bl);
+      }
+      const _spd = Math.min(1, smoothMag);
+      const _cyc = elapsed * (_spd > 0.65 ? 11.2 : 7.4);
+      if (isSitting) {
+        _setKB("Left_leg_0140_208", -1.42, 0, 0.06, 0.25);
+        _setKB("Right_leg_0156_203", -1.42, 0, -0.06, 0.25);
+        _setKB("Left_knee_0161_209", 1.38, 0, 0, 0.25);
+        _setKB("Right_knee_0157_204", 1.38, 0, 0, 0.25);
+        _setKB("Left_arm_01_70", -0.35, 0, -0.45, 0.2);
+        _setKB("Right_arm_026_42", -0.35, 0, 0.45, 0.2);
+        _setKB("Hips_02_6", 0, 0, 0, 0.2);
+        _setKB("Head_06_10", Math.sin(elapsed * 1.4) * 0.05, Math.sin(elapsed * 0.9) * 0.14, 0, 0.16);
+      } else if (!state.grounded) {
+        _setKB("Left_leg_0140_208", -0.45, 0, 0.05, 0.25);
+        _setKB("Right_leg_0156_203", 0.35, 0, -0.05, 0.25);
+        _setKB("Left_knee_0161_209", 0.65, 0, 0, 0.25);
+        _setKB("Right_knee_0157_204", 0.5, 0, 0, 0.25);
+        _setKB("Left_arm_01_70", -0.6, 0, -0.85, 0.22);
+        _setKB("Right_arm_026_42", -0.6, 0, 0.85, 0.22);
+      } else if (_spd > 0.06) {
+        const amp = 0.55 + _spd * 0.35;
+        _setKB("Left_leg_0140_208", Math.sin(_cyc) * amp, 0, 0.03, 0.28);
+        _setKB("Right_leg_0156_203", -Math.sin(_cyc) * amp, 0, -0.03, 0.28);
+        _setKB("Left_knee_0161_209", Math.max(0, -Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
+        _setKB("Right_knee_0157_204", Math.max(0, Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
+        _setKB("Left_arm_01_70", -Math.sin(_cyc) * amp * 0.65, 0, -0.95, 0.26);
+        _setKB("Right_arm_026_42", Math.sin(_cyc) * amp * 0.65, 0, 0.95, 0.26);
+        _setKB("Hips_02_6", 0.06 * _spd, Math.sin(_cyc) * 0.08, Math.sin(_cyc) * 0.04, 0.22);
+        _setKB("Spine_03_7", 0.08 * _spd, -Math.sin(_cyc) * 0.06, 0, 0.2);
+        _setKB("Head_06_10", -0.05 * _spd, Math.sin(_cyc) * 0.04, 0, 0.2);
+      } else {
+        const br = Math.sin(elapsed * 2.1);
+        _setKB("Left_leg_0140_208", 0, 0, 0.03, 0.16);
+        _setKB("Right_leg_0156_203", 0, 0, -0.03, 0.16);
+        _setKB("Left_knee_0161_209", 0, 0, 0, 0.16);
+        _setKB("Right_knee_0157_204", 0, 0, 0, 0.16);
+        _setKB("Left_arm_01_70", br * 0.04, 0, -1.05, 0.16);
+        _setKB("Right_arm_026_42", -br * 0.04, 0, 1.05, 0.16);
+        _setKB("Hips_02_6", 0, 0, br * 0.015, 0.12);
+        _setKB("Spine_03_7", br * 0.025, 0, 0, 0.14);
+        _setKB("Head_06_10", br * 0.02, Math.sin(elapsed * 0.8) * 0.09, 0, 0.14);
+      }
+      _setKB("+HatB_CB_A01_065_97", Math.sin(_cyc) * 0.06 * _spd, 0, Math.cos(_cyc) * 0.05 * _spd, 0.2);
+      _setKB("+BagB_CB_A01_066_99", Math.abs(Math.sin(_cyc)) * 0.08 * _spd, 0, Math.sin(_cyc) * 0.06 * _spd, 0.2);
+    } else if (false && glbLoaded && clipObj) {
       const dur = clipObj.dur || 1.0;
       const speedMul = (curAnimName === "Sprint") ? 1.25 : ((curAnimName === "Run") ? 1.12 : 1.0);
       animTime = (animTime + dt * speedMul) % dur;
@@ -3893,6 +4062,8 @@
     let groundY;
     if (isSitting && activeSeat) {
       groundY = activeSeat.y;
+    } else if (currentDim === "park") {
+      groundY = 0.0;
     } else if (currentDim === "neon") {
       groundY = NEON_ROAD_Y;
     } else if (currentDim === "town") {
@@ -4292,8 +4463,8 @@
         window._hkUseGlb = !window._hkUseGlb;
         window._hkGlbModel.visible = window._hkUseGlb;
         window._hkFallbackGroup.visible = !window._hkUseGlb;
-        btnChar.textContent = window._hkUseGlb ? "🧍 Karakter: GLB 3D" : "🧍 Karakter: Anime Ringan";
-        showToast(window._hkUseGlb ? "Mode GLB 3D aktif" : "Mode Anime Ringan aktif");
+        btnChar.textContent = window._hkUseGlb ? "🧍 Karakter: Klee 3D" : "🧍 Karakter: Ringan";
+        showToast(window._hkUseGlb ? "Mode Klee 3D aktif" : "Mode Ringan aktif");
       });
     }
         document.addEventListener("click", function () {
