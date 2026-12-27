@@ -3977,22 +3977,22 @@
       if (window._hkGlbModel) {
         const drop = Math.max(0.05, 0.66 - lastSeatH);
         window._hkGlbModel.position.y = 0.01 - sitWeight * drop;
-        window._hkGlbModel.position.z = 0.10 * sitWeight;
+        window._hkGlbModel.position.z = 0.17 * sitWeight;
       }
       if (sitWeight > 0.01 && kleeBones.legL) {
         const sw = sitWeight;
-        const dangle = Math.sin(elapsed * 2.3) * 0.20 * sw;
-        const dangle2 = Math.sin(elapsed * 2.3 + Math.PI) * 0.20 * sw;
+        const dangle = Math.sin(elapsed * 2.3) * 0.30 * sw;
+        const dangle2 = Math.sin(elapsed * 2.3 + Math.PI) * 0.30 * sw;
         // Paha ke depan mendatar, lutut menekuk, kaki menggantung
-        rotateBoneModel(kleeBones.legL, 1, 0, 0, 1.25 * sw);
-        rotateBoneModel(kleeBones.legR, 1, 0, 0, 1.25 * sw);
-        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -1.15 * sw + dangle);
-        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -1.15 * sw + dangle2);
+        rotateBoneModel(kleeBones.legL, 1, 0, 0, 1.38 * sw);
+        rotateBoneModel(kleeBones.legR, 1, 0, 0, 1.38 * sw);
+        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -1.02 * sw + dangle);
+        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -1.02 * sw + dangle2);
         rotateBoneModel(kleeBones.ankleL, 1, 0, 0, -0.20 * sw - dangle * 0.5);
         rotateBoneModel(kleeBones.ankleR, 1, 0, 0, -0.20 * sw - dangle2 * 0.5);
         // Kaki sedikit terbuka rileks
-        rotateBoneModel(kleeBones.legL, 0, 0, 1, 0.10 * sw);
-        rotateBoneModel(kleeBones.legR, 0, 0, 1, -0.10 * sw);
+        rotateBoneModel(kleeBones.legL, 0, 0, 1, 0.14 * sw);
+        rotateBoneModel(kleeBones.legR, 0, 0, 1, -0.14 * sw);
         // Badan condong santai, kepala menoleh pelan menikmati pemandangan
         rotateBoneModel(kleeBones.spine, 1, 0, 0, 0.10 * sw);
         rotateBoneModel(kleeBones.head, 0, 1, 0, Math.sin(elapsed * 0.45) * 0.38 * sw);
