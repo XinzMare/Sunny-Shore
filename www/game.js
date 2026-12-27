@@ -3206,6 +3206,363 @@
     }
   })();
 
+  // ------------------------------------------------------------------
+  // Kehidupan map gelombang 5-6: warga desa, ladang bunga matahari &
+  // lavender, labu, rumpun bambu, rumah pohon, voli pantai, lentera
+  // gantung plaza.
+  // ------------------------------------------------------------------
+  (function buildMapLife5() {
+    const M = (c, o) => new THREE.MeshLambertMaterial(Object.assign({ color: c }, o || {}));
+    const wood = sharedWoodMat, darkWood = darkWoodMat;
+    const leafMat = new THREE.MeshLambertMaterial({ map: sharedFoliageTex });
+    function put(mesh, x, z, yOff, ry) {
+      mesh.position.set(x, getTerrainHeight(x, z) + (yOff || 0), z);
+      if (ry) mesh.rotation.y = ry;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      scene.add(mesh); return mesh;
+    }
+    function box(w, h, d, mat, x, y, z, ry) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); if (ry) m.rotation.y = ry;
+      m.castShadow = true; m.receiveShadow = true; return m;
+    }
+    function cyl(rt, rb, h, mat, x, y, z, seg) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 10), mat);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; return m;
+    }
+    let seed = 13579;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+
+    // Warga desa chibi: nelayan, petani, kepala stasiun, anak-anak
+    function villager(x, z, ry, shirt, pants, hatCol, kind) {
+      const g = new THREE.Group();
+      const legL = box(0.20, 0.52, 0.22, M(pants), -0.14, 0.26, 0);
+      const legR = box(0.20, 0.52, 0.22, M(pants), 0.14, 0.26, 0);
+      g.add(legL); g.add(legR);
+      const torso = box(0.62, 0.72, 0.40, M(shirt), 0, 0.88, 0); g.add(torso);
+      const armL = new THREE.Group(); armL.position.set(-0.40, 1.16, 0);
+      armL.add(box(0.17, 0.58, 0.19, M(shirt), 0, -0.26, 0));
+      armL.add(box(0.15, 0.16, 0.16, M(0xf2c49b), 0, -0.60, 0));
+      const armR = armL.clone(); armR.position.x = 0.40;
+      g.add(armL); g.add(armR);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10), M(0xf7cf9f));
+      head.position.y = 1.58; head.castShadow = true; g.add(head);
+      [-0.12, 0.12].forEach(ex => {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.035, 6, 5), M(0x2a2a33));
+        eye.position.set(ex, 1.62, 0.31); g.add(eye);
+      });
+      const hat = new THREE.Group();
+      hat.add(cyl(0.46, 0.48, 0.06, M(hatCol), 0, 0, 0, 14));
+      hat.add(cyl(0.27, 0.30, 0.26, M(hatCol), 0, 0.15, 0, 12));
+      hat.position.y = 1.86; g.add(hat);
+      put(g, x, z, 0, ry);
+      if (kind === "fishing") g.position.y = 0.66; // berdiri di dermaga
+      circleColliders.push({ x: x, z: z, r: 0.55 });
+      mapLifeAnim.push({ obj: g, kind: kind || "npc", armL: armL, armR: armR, head: head, ph: rnd() * 6, y: g.position.y, x: x, z: z });
+      return g;
+    }
+    villager(shorelineX(-5.5) + 7.6, -6.3, Math.PI / 2, 0x2a9d8f, 0x3a4a6b, 0xe8c46a, "fishing");
+    villager(-34, 76, 2.2, 0xe88ca0, 0x6a5a4a, 0xd8b98a, "npc");
+    villager(-6.2, 17.5, Math.PI / 2, 0x274b63, 0x2a2a33, 0x1d3550, "npc");
+    villager(-15.5, 24, -0.6, 0xffd166, 0xe63946, 0xffffff, "kid");
+    villager(-14, 16, 2.8, 0x9b8cf2, 0x4a7a9e, 0xff6b9d, "kid");
+    villager(-20, -22, 0.9, 0xf5efe2, 0x8a5a6a, 0xf8c8dc, "npc");
+    villager(-44, 22, 1.4, 0x95d45a, 0x5a4a3a, 0xe8c46a, "npc");
+
+    // Ladang bunga matahari utara
+    (function sunflowers() {
+      const cx = -26, cz = -68;
+      const N = 170;
+      const stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.04, 1.5, 5), M(0x4e7d3a), N);
+      const heads = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.30, 0.30, 0.09, 12), M(0xffc21c), N);
+      const centers = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.17, 0.17, 0.11, 10), M(0x6e4a1f), N);
+      const dummy = new THREE.Object3D();
+      let placed = 0, guard = 0;
+      while (placed < N && guard++ < 800) {
+        const x = cx + (rnd() - 0.5) * 20, z = cz + (rnd() - 0.5) * 13;
+        if (distToRail(x, z) < 3.2 || Math.abs(x - pathCenterX(z)) < 2.4) continue;
+        const y = getTerrainHeight(x, z);
+        const h = 1.3 + rnd() * 0.55;
+        dummy.position.set(x, y + h / 2, z);
+        dummy.scale.set(1, h / 1.5, 1); dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix(); stems.setMatrixAt(placed, dummy.matrix);
+        dummy.position.y = y + h;
+        dummy.scale.setScalar(0.85 + rnd() * 0.5);
+        dummy.rotation.set(Math.PI / 2 - 0.35, 0, 0);
+        dummy.updateMatrix(); heads.setMatrixAt(placed, dummy.matrix);
+        centers.setMatrixAt(placed, dummy.matrix);
+        placed++;
+      }
+      stems.count = heads.count = centers.count = placed;
+      heads.castShadow = true;
+      scene.add(stems); scene.add(heads); scene.add(centers);
+    })();
+
+    // Ladang lavender barat laut
+    (function lavender() {
+      const cx = -46, cz = -52;
+      const N = 420;
+      const inst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 6, 6), M(0x9b7ed9), N);
+      const dummy = new THREE.Object3D();
+      let placed = 0, guard = 0;
+      while (placed < N && guard++ < 1200) {
+        const x = cx + (rnd() - 0.5) * 24, z = cz + (rnd() - 0.5) * 15;
+        if (distToRail(x, z) < 3) continue;
+        dummy.position.set(x, getTerrainHeight(x, z) + 0.42 + rnd() * 0.2, z);
+        dummy.scale.set(0.8, 1.5, 0.8);
+        dummy.updateMatrix(); inst.setMatrixAt(placed++, dummy.matrix);
+      }
+      inst.count = placed; scene.add(inst);
+    })();
+
+    // Kebun labu dekat rumah ladang
+    (function pumpkins() {
+      for (let i = 0; i < 16; i++) {
+        const x = -18 + (rnd() - 0.5) * 11, z = 104 + (rnd() - 0.5) * 8;
+        if (distToRail(x, z) < 3) continue;
+        const r = 0.34 + rnd() * 0.3;
+        const p = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), M(i % 4 === 0 ? 0xf5efe2 : 0xe87c2e));
+        p.scale.y = 0.78;
+        put(p, x, z, r * 0.72, rnd() * 6);
+        const stem = cyl(0.04, 0.06, 0.22, M(0x4e7d3a), x, getTerrainHeight(x, z) + r * 1.45, z, 6);
+        stem.rotation.z = 0.3; scene.add(stem);
+        circleColliders.push({ x: x, z: z, r: r * 0.95 });
+      }
+    })();
+
+    // Rumpun bambu dekat shrine
+    (function bamboo() {
+      const cx = -27, cz = -18;
+      const N = 60;
+      const inst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.055, 0.07, 4.6, 6), M(0x6fae4e), N);
+      const leaves = new THREE.InstancedMesh(new THREE.SphereGeometry(0.55, 7, 6), leafMat, N);
+      const dummy = new THREE.Object3D();
+      let placed = 0, guard = 0;
+      while (placed < N && guard++ < 500) {
+        const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 4.6;
+        const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+        if (distToRail(x, z) < 3.4) continue;
+        const y = getTerrainHeight(x, z);
+        const h = 0.8 + rnd() * 0.55;
+        dummy.position.set(x, y + 2.3 * h, z);
+        dummy.scale.set(1, h, 1);
+        dummy.rotation.set((rnd() - 0.5) * 0.07, 0, (rnd() - 0.5) * 0.07);
+        dummy.updateMatrix(); inst.setMatrixAt(placed, dummy.matrix);
+        dummy.position.y = y + 4.6 * h;
+        dummy.scale.set(1, 0.7, 1); dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix(); leaves.setMatrixAt(placed, dummy.matrix);
+        if (placed % 4 === 0) circleColliders.push({ x: x, z: z, r: 0.3 });
+        placed++;
+      }
+      inst.count = leaves.count = placed;
+      inst.castShadow = true;
+      scene.add(inst); scene.add(leaves);
+    })();
+
+    // Rumah pohon besar di padang selatan
+    (function treehouse() {
+      const cx = -22, cz = 40;
+      const g = new THREE.Group();
+      const trunk = cyl(0.55, 0.85, 4.6, M(0x7a5230), 0, 2.3, 0, 10); g.add(trunk);
+      [[-1.4, 4.4, 0.4], [1.3, 4.8, -0.5], [0.2, 5.4, 1.1]].forEach(p => {
+        const can = new THREE.Mesh(new THREE.SphereGeometry(2.1, 11, 9), leafMat);
+        can.position.set(p[0], p[1], p[2]); can.scale.y = 0.85; can.castShadow = true; g.add(can);
+      });
+      g.add(box(3.0, 0.18, 3.0, wood, 0, 3.1, 0));
+      g.add(box(2.3, 1.7, 2.3, M(0xf2e8d5), 0, 4.05, 0));
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(2.15, 1.25, 4), M(0xc96f4a));
+      roof.position.y = 5.5; roof.rotation.y = Math.PI / 4; roof.castShadow = true; g.add(roof);
+      const winMat = new THREE.MeshLambertMaterial({ color: 0xffd98a, emissive: 0x664411 });
+      windowMats.push(winMat);
+      g.add(box(0.65, 0.65, 0.08, winMat, 0, 4.2, 1.17));
+      g.add(box(0.75, 1.35, 0.08, darkWood, 0.65, 3.85, 1.17));
+      // tangga tali
+      for (let i = 0; i < 7; i++) {
+        g.add(box(0.72, 0.07, 0.16, wood, 0.65, 2.9 - i * 0.42, 1.55));
+      }
+      [-0.32, 0.32].forEach(off => {
+        const rope = cyl(0.025, 0.025, 3.0, darkWood, 0.65 + off, 1.6, 1.55, 5);
+        g.add(rope);
+      });
+      // ayunan ban
+      const swing = new THREE.Group();
+      swing.position.set(-1.9, 4.3, 0.6);
+      swing.add(cyl(0.02, 0.02, 2.3, darkWood, 0, -1.15, 0, 4));
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.13, 8, 16), M(0x3a3a44));
+      tire.rotation.x = Math.PI / 2; tire.position.y = -2.45; tire.castShadow = true;
+      swing.add(tire);
+      g.add(swing);
+      mapLifeAnim.push({ obj: swing, kind: "swing", ph: 0 });
+      put(g, cx, cz, 0, 0.7);
+      circleColliders.push({ x: cx, z: cz, r: 1.15 });
+    })();
+
+    // Lapangan voli pantai
+    (function volleyball() {
+      const cz = 48;
+      const cx = shorelineX(cz) - 4.6;
+      const g = new THREE.Group();
+      [-3.2, 3.2].forEach(pz => g.add(cyl(0.05, 0.05, 2.5, M(0xf5efe2), 0, 1.25, pz, 7)));
+      const net = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 0.95, 12, 3),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, side: THREE.DoubleSide, wireframe: true }));
+      net.position.y = 1.85; net.rotation.y = Math.PI / 2; g.add(net);
+      g.add(box(0.06, 0.09, 6.5, M(0xe63946), 0, 2.35, 0));
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.27, 11, 9), M(0xffffff));
+      ball.position.set(1.6, 0.27, 1.2); ball.castShadow = true; g.add(ball);
+      const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.045, 6, 18), M(0x4fb8e8));
+      stripe.position.copy(ball.position); stripe.rotation.x = 0.7; g.add(stripe);
+      put(g, cx, cz, 0, 0.15);
+      circleColliders.push({ x: cx, z: cz - 3.2, r: 0.35 });
+      circleColliders.push({ x: cx, z: cz + 3.2, r: 0.35 });
+    })();
+
+    // Lentera gantung berderet di plaza (menyala malam)
+    function lanternString(x1, z1, x2, z2) {
+      const y1 = getTerrainHeight(x1, z1) + 3.6, y2 = getTerrainHeight(x2, z2) + 3.6;
+      const cols = [0xffd98a, 0xffb3c8, 0xbfefff, 0xffe3a8];
+      for (let i = 1; i < 9; i++) {
+        const t = i / 9;
+        const x = x1 + (x2 - x1) * t, z = z1 + (z2 - z1) * t;
+        const y = y1 + (y2 - y1) * t - Math.sin(t * Math.PI) * 0.5;
+        const mat = new THREE.MeshLambertMaterial({ color: cols[i % 4], emissive: 0x775522 });
+        windowMats.push(mat);
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.19, 9, 8), mat);
+        lamp.scale.y = 1.2;
+        lamp.position.set(x, y - 0.28, z);
+        scene.add(lamp);
+        const cord = cyl(0.012, 0.012, 0.3, darkWood, x, y - 0.05, z, 4);
+        scene.add(cord);
+      }
+    }
+    lanternString(-13.5, 27.5, -17.5, 20);
+    lanternString(-14.5, 12.5, -17.5, 20);
+    lanternString(-19, 46, -16, 52);
+  })();
+
+
+  // Gelombang 6: menara penjaga pantai, palang kereta, gua bukit,
+  // air terjun kecil, bangku pemandangan tambahan
+  (function buildMapLife6() {
+    const M = (c, o) => new THREE.MeshLambertMaterial(Object.assign({ color: c }, o || {}));
+    const wood = sharedWoodMat, darkWood = darkWoodMat;
+    const stoneMat = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
+    function put(mesh, x, z, yOff, ry) {
+      mesh.position.set(x, getTerrainHeight(x, z) + (yOff || 0), z);
+      if (ry) mesh.rotation.y = ry;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      scene.add(mesh); return mesh;
+    }
+    function box(w, h, d, mat, x, y, z, ry) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z); if (ry) m.rotation.y = ry;
+      m.castShadow = true; m.receiveShadow = true; return m;
+    }
+    function cyl(rt, rb, h, mat, x, y, z, seg) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 10), mat);
+      m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; return m;
+    }
+
+    // Menara penjaga pantai
+    (function lifeguard() {
+      const cz = 6, cx = shorelineX(cz) - 3.4;
+      const g = new THREE.Group();
+      [[-0.85, -0.85], [0.85, -0.85], [-0.85, 0.85], [0.85, 0.85]].forEach(p => {
+        const leg = cyl(0.07, 0.09, 3.0, wood, p[0], 1.5, p[1], 7);
+        leg.rotation.z = -p[0] * 0.10; leg.rotation.x = p[1] * 0.10; g.add(leg);
+      });
+      g.add(box(2.3, 0.16, 2.3, wood, 0, 3.05, 0));
+      g.add(box(1.9, 1.5, 1.9, M(0xffffff), 0, 3.9, 0));
+      g.add(box(1.94, 0.5, 1.94, M(0xe63946), 0, 3.45, 0));
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(1.85, 0.95, 4), M(0xe63946));
+      roof.position.y = 5.1; roof.rotation.y = Math.PI / 4; roof.castShadow = true; g.add(roof);
+      g.add(box(1.3, 0.7, 0.08, M(0x274b63), 0, 4.15, 0.97));
+      for (let i = 0; i < 6; i++) g.add(box(0.8, 0.07, 0.24, wood, 0, 0.45 + i * 0.46, -1.35 + i * 0.10));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.11, 8, 16), M(0xffffff));
+      ring.position.set(1.02, 3.9, 0.4); ring.rotation.y = Math.PI / 2; g.add(ring);
+      put(g, cx, cz, 0, Math.PI / 2);
+      circleColliders.push({ x: cx, z: cz, r: 1.5 });
+    })();
+
+    // Palang pintu kereta di persimpangan jalan & rel dekat stasiun
+    (function crossing() {
+      [[-1.2, 31.5], [-4.6, 28.5]].forEach(p => {
+        if (distToRail(p[0], p[1]) < 2.2) return;
+        const g = new THREE.Group();
+        g.add(cyl(0.06, 0.07, 2.6, M(0xf5efe2), 0, 1.3, 0, 8));
+        g.add(box(0.55, 0.55, 0.18, M(0x2a2a33), 0, 2.35, 0));
+        [-0.15, 0.15].forEach(off => {
+          const lampMat = new THREE.MeshLambertMaterial({ color: 0xff5544, emissive: 0x661111 });
+          windowMats.push(lampMat);
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 7), lampMat);
+          lamp.position.set(off, 2.35, 0.12); g.add(lamp);
+        });
+        const cross1 = box(0.85, 0.14, 0.04, M(0xffffff), 0, 2.85, 0); cross1.rotation.z = 0.6; g.add(cross1);
+        const cross2 = box(0.85, 0.14, 0.04, M(0xffffff), 0, 2.85, 0); cross2.rotation.z = -0.6; g.add(cross2);
+        put(g, p[0], p[1], 0, 0.6);
+        circleColliders.push({ x: p[0], z: p[1], r: 0.4 });
+      });
+    })();
+
+    // Gua kecil di kaki bukit barat dengan kristal bercahaya
+    (function cave() {
+      const cx = -62, cz = 44;
+      const g = new THREE.Group();
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(4.6), stoneMat);
+      rock.scale.set(1.15, 0.85, 1); rock.position.y = 1.6; rock.castShadow = true; g.add(rock);
+      const mouth = new THREE.Mesh(new THREE.CircleGeometry(1.55, 14), M(0x14101e));
+      mouth.position.set(3.4, 1.55, 0.6); mouth.rotation.y = Math.PI / 2 - 0.35; g.add(mouth);
+      [[2.9, 0.5, 1.9], [3.1, 0.35, -0.7], [2.6, 0.3, 1.2]].forEach(p => {
+        const cry = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.85, 6),
+          new THREE.MeshLambertMaterial({ color: 0x9fe8ff, emissive: 0x226688 }));
+        cry.position.set(p[0], p[1], p[2]); cry.rotation.z = -0.25; g.add(cry);
+      });
+      put(g, cx, cz, 0, 0.3);
+      circleColliders.push({ x: cx, z: cz, r: 4.4 });
+    })();
+
+    // Air terjun kecil dari tebing batu ke kolam mungil
+    (function waterfall() {
+      const cx = -54, cz = -34;
+      const gy = getTerrainHeight(cx, cz);
+      const cliff = new THREE.Mesh(new THREE.DodecahedronGeometry(3.6), stoneMat);
+      cliff.scale.set(1.2, 1.15, 1);
+      put(cliff, cx - 2.4, cz, 1.7, 0.5);
+      circleColliders.push({ x: cx - 2.4, z: cz, r: 3.6 });
+      const fallMat = new THREE.MeshBasicMaterial({ color: 0xbfefff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+      const fall = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 4.6), fallMat);
+      fall.position.set(cx + 0.7, gy + 2.3, cz);
+      fall.rotation.y = Math.PI / 2 - 0.25;
+      scene.add(fall);
+      const pool = new THREE.Mesh(new THREE.CircleGeometry(2.6, 18),
+        new THREE.MeshLambertMaterial({ color: 0x3fa7c4, transparent: true, opacity: 0.9 }));
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(cx + 2.2, gy + 0.12, cz);
+      pool.receiveShadow = true; scene.add(pool);
+      mapLifeAnim.push({ obj: fall, kind: "waterfall", x: cx + 1.2, z: cz, y: gy + 0.35 });
+      circleColliders.push({ x: cx + 2.2, z: cz, r: 2.2 });
+    })();
+
+    // Bangku pemandangan tambahan yang bisa diduduki
+    function viewBench(x, z, yaw, name) {
+      const g = new THREE.Group();
+      for (let i = 0; i < 3; i++) g.add(box(1.9, 0.09, 0.17, wood, 0, 0.49, -0.19 + i * 0.19));
+      [-0.8, 0.8].forEach(px => {
+        g.add(box(0.11, 0.49, 0.5, darkWood, px, 0.25, 0));
+        const back = box(0.11, 0.85, 0.11, darkWood, px, 0.85, -0.30);
+        back.rotation.x = 0.16; g.add(back);
+      });
+      const b1 = box(1.9, 0.20, 0.08, wood, 0, 0.88, -0.36); b1.rotation.x = 0.16; g.add(b1);
+      const b2 = box(1.9, 0.20, 0.08, wood, 0, 1.18, -0.41); b2.rotation.x = 0.16; g.add(b2);
+      put(g, x, z, 0, yaw);
+      circleColliders.push({ x: x, z: z, r: 0.85 });
+      sitSpots.push({ x: x, z: z, y: getTerrainHeight(x, z), yaw: yaw, name: name, seatH: 0.53 });
+    }
+    viewBench(-24, -62, Math.PI / 2, "Bangku Bunga Matahari");
+    viewBench(-31, -4, -Math.PI / 2, "Bangku Kolam Bebek");
+    viewBench(-40, 33, 2.4, "Bangku Kandang Domba");
+    viewBench(shorelineX(-38) - 2.8, -38, Math.PI / 2, "Bangku Pantai Utara");
+  })();
+
   // Coastal wooden fence curving along the dirt path near the cottage
   (function buildFence() {
     const fPostGeo = new THREE.BoxGeometry(0.14, 0.95, 0.14);
@@ -6615,6 +6972,26 @@
       } else if (it.kind === "rainbow") {
         const rh = gameHour;
         it.obj.visible = (rh > 6 && rh < 9.5) || (rh > 16.5 && rh < 18.6);
+      } else if (it.kind === "npc" || it.kind === "kid" || it.kind === "fishing") {
+        const bob = it.kind === "kid" ? Math.abs(Math.sin(elapsed * 3.4 + it.ph)) * 0.09
+                  : Math.sin(elapsed * 1.7 + it.ph) * 0.02;
+        it.obj.position.y = it.y + bob;
+        it.head.rotation.y = Math.sin(elapsed * 0.6 + it.ph) * 0.45;
+        if (it.kind === "fishing") {
+          it.armR.rotation.x = -0.9 + Math.sin(elapsed * 0.9 + it.ph) * 0.18;
+          it.armL.rotation.x = -0.7 + Math.sin(elapsed * 0.9 + it.ph) * 0.12;
+        } else if (it.kind === "kid") {
+          it.armL.rotation.x = Math.sin(elapsed * 3.4 + it.ph) * 0.7;
+          it.armR.rotation.x = -Math.sin(elapsed * 3.4 + it.ph) * 0.7;
+        } else {
+          it.armL.rotation.x = Math.sin(elapsed * 1.7 + it.ph) * 0.14;
+          it.armR.rotation.x = -Math.sin(elapsed * 1.7 + it.ph) * 0.14;
+        }
+      } else if (it.kind === "swing") {
+        it.obj.rotation.x = Math.sin(elapsed * 1.35 + it.ph) * 0.30;
+      } else if (it.kind === "waterfall") {
+        it.obj.material.opacity = 0.45 + Math.sin(elapsed * 3.1) * 0.12;
+        if (Math.random() < 0.5) spawnBurst(it.x, it.y, it.z, 0xd8f4ff, 3, 1.2, 0.5, 5, 1.4);
       } else if (it.kind === "sway") {
         it.obj.rotation.z = Math.sin(elapsed * 1.6 + it.ph) * 0.02;
       }
