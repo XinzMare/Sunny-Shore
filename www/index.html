@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Sunny Shore 3D — Stylized Anime Coastal World</title>
+<title>Sunny Shore 3D — Expanded Coastal World (Map 1)</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
   html, body {
@@ -240,7 +240,458 @@
   }
   /* Snappy tactile press feedback on mobile buttons */
   .act-btn:active, .util-btn:active, .dim-item:active { transform: scale(0.92); transition: transform 0.08s ease; }
+
+  /* Clean HUD styling matching 1000253243.jpg mockup (lightweight for Helio G88) */
+  .quest-box, .hint-bar { display: none !important; }
+  .hp-card {
+    background: rgba(84, 118, 148, 0.44) !important;
+    border: 1.5px solid rgba(255, 255, 255, 0.46) !important;
+    border-radius: 16px !important;
+    padding: 7px 14px 7px 8px !important;
+    min-width: 196px !important;
+    box-shadow: 0 4px 14px rgba(24, 52, 82, 0.18) !important;
+  }
+  .portrait {
+    width: 44px !important;
+    height: 44px !important;
+    border-radius: 11px !important;
+    background: linear-gradient(135deg, #d7e4f5 0%, #c8b8df 100%) !important;
+    border: 2px solid rgba(255, 255, 255, 0.88) !important;
+  }
+  .hp-name {
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    color: #ffffff;
+    text-shadow: 0 1px 3px rgba(15, 38, 62, 0.45);
+  }
+  .hp-lv {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.92);
+    margin: 1px 0 4px;
+    text-shadow: 0 1px 2px rgba(15, 38, 62, 0.4);
+  }
+  .bar-bg {
+    height: 6px !important;
+    border-radius: 999px !important;
+    background: rgba(15, 35, 58, 0.34) !important;
+    margin-bottom: 4px !important;
+  }
+  .bar-sp-bg { margin-bottom: 0 !important; }
+  .util-btn {
+    background: rgba(84, 118, 148, 0.46) !important;
+    border: 1.4px solid rgba(255, 255, 255, 0.5) !important;
+    color: #ffffff !important;
+    height: 34px !important;
+    padding: 0 12px !important;
+    font-size: 11.5px !important;
+    font-weight: 700 !important;
+    box-shadow: 0 4px 12px rgba(24, 52, 82, 0.16) !important;
+  }
+  .util-loc { cursor: default !important; }
+  .util-icon {
+    width: 34px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+  }
+  #btn-pause-gear.gear-inline {
+    position: static !important;
+    width: 36px !important;
+    height: 36px !important;
+    background: rgba(70, 128, 186, 0.54) !important;
+    border: 1.8px solid rgba(255, 255, 255, 0.86) !important;
+    box-shadow: 0 4px 14px rgba(15, 45, 78, 0.24) !important;
+  }
+  .joystick-zone {
+    background: rgba(96, 124, 148, 0.36) !important;
+    border: 2px solid rgba(255, 255, 255, 0.72) !important;
+    box-shadow: 0 6px 18px rgba(24, 52, 82, 0.16) !important;
+  }
+  .joystick-knob {
+    background: rgba(210, 226, 242, 0.72) !important;
+    border: 2px solid rgba(255, 255, 255, 0.92) !important;
+  }
+  .act-btn {
+    background: rgba(96, 124, 148, 0.44) !important;
+    border: 2px solid rgba(255, 255, 255, 0.74) !important;
+    box-shadow: 0 5px 14px rgba(24, 52, 82, 0.18) !important;
+  }
+  .minimap-wrap {
+    border: 2.2px solid rgba(255, 255, 255, 0.88) !important;
+    box-shadow: 0 5px 16px rgba(24, 52, 82, 0.22) !important;
+  }
+
+  #mm-profile.mm-profile-live {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 16px 4px 4px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(130, 168, 206, 0.94) 0%, rgba(112, 150, 190, 0.92) 100%);
+    border: 2.2px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 6px 18px rgba(24, 58, 96, 0.28);
+    text-align: left;
+    overflow: visible;
+  }
+  .mm-prof-img {
+    width: auto;
+    height: 112%;
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2.5px solid #ffffff;
+    box-shadow: 0 3px 10px rgba(24, 58, 96, 0.25);
+    flex-shrink: 0;
+  }
+  .mm-prof-meta {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex: 1;
+    min-width: 0;
+  }
+  .mm-prof-name {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: clamp(13px, 1.8vw, 19px);
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: 0.4px;
+    line-height: 1.1;
+    text-shadow: 0 1px 4px rgba(18, 48, 82, 0.35);
+  }
+  .mm-prof-lv-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+  }
+  .mm-prof-lv {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: clamp(10px, 1.25vw, 13px);
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.95);
+    white-space: nowrap;
+  }
+  .mm-prof-bar {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.38);
+    overflow: hidden;
+  }
+  .mm-prof-fill {
+    display: block;
+    width: 68%;
+    height: 100%;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.92);
+  }
 </style>
+
+<style id="ss-menu-style">
+  #ss-main-menu {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #8ec9f5;
+    transition: opacity 0.45s ease, visibility 0.45s ease;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    overflow: hidden;
+  }
+  #mm-bg-layer {
+    position: absolute;
+    inset: -3.5%;
+    background: url('./assets/menu_bg.jpg') center center / cover no-repeat;
+    transform-origin: 50% 50%;
+    animation: mmKenBurns 22s ease-in-out infinite alternate;
+    will-change: transform;
+    pointer-events: none;
+  }
+  @keyframes mmKenBurns {
+    0%   { transform: scale(1.03) translate3d(-0.8%, -0.4%, 0); }
+    50%  { transform: scale(1.075) translate3d(0.7%, 0.35%, 0); }
+    100% { transform: scale(1.045) translate3d(-0.3%, 0.55%, 0); }
+  }
+  #mm-sunrays {
+    position: absolute;
+    top: -15%;
+    right: -10%;
+    width: 65%;
+    height: 75%;
+    background: radial-gradient(circle at 60% 35%, rgba(255, 249, 210, 0.28) 0%, rgba(255, 240, 180, 0.08) 40%, rgba(255,255,255,0) 70%);
+    animation: mmSunPulse 6.5s ease-in-out infinite alternate;
+    pointer-events: none;
+    mix-blend-mode: screen;
+  }
+  @keyframes mmSunPulse {
+    0%   { opacity: 0.55; transform: scale(0.96); }
+    100% { opacity: 0.95; transform: scale(1.08); }
+  }
+  #mm-fx-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  #ss-main-menu.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  /* Invisible hitboxes aligned precisely to the 16:9 menu artwork with crisp hover/tap glow */
+  .mm-hit {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.0);
+    border: 2px solid transparent;
+    border-radius: 999px;
+    cursor: pointer;
+    padding: 0;
+    outline: none;
+    transition: transform 0.16s ease, background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mm-hit:hover, .mm-hit:focus-visible {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 22px rgba(255, 255, 255, 0.55);
+  }
+  .mm-hit:active {
+    transform: scale(0.96);
+    background: rgba(255, 255, 255, 0.28);
+  }
+  /* Top-left Profile HIKARI */
+  #mm-profile  { left: 2.2%; top: 3.0%; width: 23.8%; height: 11.2%; border-radius: 999px; }
+  /* Top-right circular icons: Lang, Sound, Fullscreen */
+  #mm-lang     { left: 85.0%; top: 2.5%; width: 4.3%; height: 7.6%; }
+  #mm-sound    { left: 89.8%; top: 2.5%; width: 4.3%; height: 7.6%; }
+  #mm-full     { left: 94.6%; top: 2.5%; width: 4.3%; height: 7.6%; }
+  /* Right main pills: Play, Setting, Exit */
+  #mm-play     { left: 67.2%; top: 41.6%; width: 24.8%; height: 12.2%; }
+  #mm-setting  { left: 68.1%; top: 56.5%; width: 23.2%; height: 9.8%; }
+  #mm-exit     { left: 68.1%; top: 68.5%; width: 23.2%; height: 9.8%; }
+  /* Bottom-left small pills: About, Credits */
+  #mm-about    { left: 2.4%; top: 89.0%; width: 10.6%; height: 7.2%; }
+  #mm-credits  { left: 13.8%; top: 89.0%; width: 11.2%; height: 7.2%; }
+
+  /* Active status indicator dot on muted sound icon */
+  #mm-sound.is-muted {
+    background: rgba(255, 92, 92, 0.34);
+    border-color: rgba(255, 210, 210, 0.9);
+  }
+  /* Active language mini badge */
+  #mm-lang-badge {
+    position: absolute;
+    left: 85.1%;
+    top: 10.6%;
+    width: 4.1%;
+    text-align: center;
+    font-size: 10px;
+    font-weight: 800;
+    color: #fff;
+    background: rgba(34, 92, 148, 0.78);
+    border-radius: 6px;
+    padding: 1px 0;
+    pointer-events: none;
+    letter-spacing: 0.04em;
+  }
+
+  /* Soft frosted anime modal dialog */
+  #mm-modal-bg {
+    position: fixed;
+    inset: 0;
+    z-index: 10010;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    background: rgba(15, 36, 62, 0.42);
+    backdrop-filter: blur(6px);
+  }
+  #mm-modal-bg.open { display: flex; }
+  .mm-modal {
+    width: min(92vw, 400px);
+    background: rgba(246, 251, 255, 0.94);
+    color: #1f3b57;
+    border: 2px solid rgba(255, 255, 255, 0.95);
+    border-radius: 20px;
+    box-shadow: 0 18px 46px rgba(17, 52, 88, 0.32);
+    padding: 18px 20px 16px;
+    font-size: 13.5px;
+    line-height: 1.5;
+  }
+  .mm-modal-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(31, 59, 87, 0.12);
+  }
+  .mm-modal-title { font-size: 17px; font-weight: 800; color: #2464a3; }
+  .mm-close {
+    width: 30px; height: 30px; border-radius: 50%; border: none;
+    background: rgba(36, 100, 163, 0.12); color: #2464a3;
+    font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  .mm-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 8px 0;
+    border-bottom: 1px dashed rgba(31, 59, 87, 0.10);
+  }
+  .mm-row:last-child { border-bottom: none; }
+  .mm-pill-btn {
+    border: none; border-radius: 999px; padding: 7px 14px;
+    background: #3d98f0; color: #fff; font-weight: 700; font-size: 12px;
+    cursor: pointer; transition: opacity 0.15s ease;
+  }
+  .mm-pill-btn.off { background: #8fa6bc; }
+  .mm-pill-btn.danger { background: #e35d5b; }
+  .mm-xp-bar {
+    height: 9px; background: rgba(36, 100, 163, 0.14);
+    border-radius: 999px; overflow: hidden; margin-top: 6px;
+  }
+  .mm-xp-fill {
+    height: 100%; width: 32%;
+    background: linear-gradient(90deg, #56ccf2, #2f80ed);
+    border-radius: 999px;
+  }
+</style>
+
+
+<style id="ss-pause-style">
+  /* Round blue-white translucent HUD gear button (top-right consistent!) */
+  #btn-pause-gear {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    z-index: 950;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    border: 1.8px solid rgba(255, 255, 255, 0.85);
+    background: rgba(70, 128, 186, 0.48);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(15, 45, 78, 0.25);
+    transition: transform 0.15s ease, background 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #btn-pause-gear:active { transform: scale(0.92); background: rgba(70, 128, 186, 0.72); }
+
+  /* Subtle blur layer ONLY on canvas behind pause menu (keeps HUD visible & 0% cost when closed!) */
+  #scene-canvas.ss-blurred {
+    filter: blur(7px) brightness(0.96);
+    transform: scale(1.02);
+    transition: filter 0.22s ease, transform 0.22s ease;
+  }
+
+  /* Pause Menu overlay (does NOT hide HUD, minimap, joystick, or skill buttons!) */
+  #ss-pause-menu {
+    position: fixed;
+    inset: 0;
+    z-index: 9600;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(215, 236, 255, 0.18);
+    pointer-events: auto;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+  #ss-pause-menu.open { display: flex; }
+
+  .pm-card {
+    position: relative;
+    width: min(86vw, 310px);
+    background: linear-gradient(180deg, rgba(235, 246, 255, 0.96) 0%, rgba(212, 233, 255, 0.96) 100%);
+    border: 3px solid rgba(255, 255, 255, 0.96);
+    border-radius: 28px;
+    padding: 40px 22px 24px;
+    box-shadow: 0 20px 50px rgba(24, 68, 118, 0.28);
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    align-items: stretch;
+  }
+  .pm-ribbon {
+    position: absolute;
+    top: -18px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: linear-gradient(180deg, #6ab8ff 0%, #4496ee 100%);
+    color: #ffffff;
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    padding: 8px 34px;
+    border-radius: 999px;
+    border: 3px solid #ffffff;
+    box-shadow: 0 6px 18px rgba(45, 118, 200, 0.35);
+    white-space: nowrap;
+  }
+  .pm-boat {
+    position: absolute;
+    top: -36px;
+    right: 26px;
+    font-size: 24px;
+    pointer-events: none;
+    filter: drop-shadow(0 3px 5px rgba(24, 68, 118, 0.25));
+  }
+  .pm-daisy-top {
+    position: absolute;
+    top: -18px;
+    left: 24px;
+    font-size: 22px;
+    pointer-events: none;
+  }
+  .pm-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 13px 22px;
+    border-radius: 999px;
+    border: 2px solid rgba(255, 255, 255, 0.9);
+    background: linear-gradient(180deg, rgba(126, 152, 181, 0.88) 0%, rgba(102, 126, 155, 0.88) 100%);
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(32, 64, 102, 0.20);
+    transition: transform 0.14s ease, filter 0.14s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .pm-btn.primary {
+    background: linear-gradient(180deg, #74bfff 0%, #449bf3 100%);
+    box-shadow: 0 8px 22px rgba(68, 155, 243, 0.42);
+  }
+  .pm-btn:hover { filter: brightness(1.06); }
+  .pm-btn:active { transform: scale(0.96); }
+  .pm-btn svg {
+    position: absolute;
+    left: 22px;
+    width: 20px;
+    height: 20px;
+  }
+  .pm-btn .pm-flower {
+    position: absolute;
+    right: 12px;
+    bottom: 6px;
+    font-size: 13px;
+    opacity: 0.9;
+    pointer-events: none;
+  }
+</style>
+
 </head>
 <body>
 <div id="game-container">
@@ -258,66 +709,37 @@
       <div class="status-col">
         <div class="hp-card">
           <div class="portrait" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 32 32">
-              <circle cx="16" cy="14" r="9" fill="#d9cbb8"/>
-              <path d="M7 15c0-6 4-10 9-10s9 4 9 10c-2-3-5-4-9-4s-7 1-9 4z" fill="#cbb79f"/>
-              <circle cx="16" cy="16" r="6.5" fill="#ffe6d8"/>
-              <ellipse cx="13.5" cy="16.2" rx="1.2" ry="1.6" fill="#8b4f8c"/>
-              <ellipse cx="18.5" cy="16.2" rx="1.2" ry="1.6" fill="#8b4f8c"/>
-              <circle cx="13.2" cy="15.7" r="0.45" fill="#fff"/>
-              <circle cx="18.2" cy="15.7" r="0.45" fill="#fff"/>
-              <circle cx="12.2" cy="18.2" r="0.4" fill="#5e4038"/>
-              <path d="M14.5 19.3q1.5 1 3 0" stroke="#c76e6e" stroke-width="0.8" fill="none" stroke-linecap="round"/>
-              <path d="M9 29c1-4 4-6 7-6s6 2 7 6z" fill="#3b5b43"/>
-            </svg>
+            <img src="./assets/klee_avatar.jpg" alt="Klee" style="width:100%;height:100%;object-fit:cover;display:block;" />
           </div>
           <div class="hp-info">
             <div class="hp-top">
-              <span>KLEE</span>
-              <span class="hp-num" id="hp-text">1248 / 1248</span>
+              <span class="hp-name">KLEE</span>
             </div>
+            <div class="hp-lv">Lv. 1</div>
             <div class="bar-bg"><div class="bar-hp" id="hp-bar"></div></div>
             <div class="bar-bg bar-sp-bg"><div class="bar-sp" id="sp-bar"></div></div>
           </div>
         </div>
-        <div class="quest-box" id="quest-box">
-          <div id="q1">• Kunjungi Cottage Pantai</div>
-          <div id="q2">• Sentuh Kristal Shrine</div>
-        </div>
-        <div class="dim-badge" id="dim-badge">🏖️ Pantai Sunny Shore</div>
       </div>
     </div>
 
     <!-- Top Right -->
     <div class="tr-panel hud-interactive">
-      <div class="dim-menu-wrap">
-        <button class="util-btn" id="btn-world" type="button" title="Menu Pindah Dunia / Kota Futuristik">
-          <span>🗺️</span><span class="util-label" id="world-label">Dunia</span>
-        </button>
-        <div class="dim-popup" id="dim-popup">
-          <button class="dim-item active" type="button" data-dim="beach">🏖️ Pantai Sunny Shore</button>
-          <button class="dim-item" type="button" data-dim="town">🌸 Sakura Hills (Kota)</button>
-          <button class="dim-item" type="button" data-dim="neon">🌃 Neon Skyline (Futuristik)</button>
-          <button class="dim-item" type="button" data-dim="park">🌳 Taman Fantasi (Baru)</button>
-          <div style="height:1px;background:rgba(255,255,255,0.16);margin:4px 6px;"></div>
-          <button class="dim-item" type="button" id="btn-char-mode">🧍 Karakter: Klee 3D</button>
-          <div id="hk-dbg" style="font-size:10px;color:#94a3b8;padding:2px 10px 4px;">GLB: memuat...</div>
-        </div>
-      </div>
       <button class="util-btn" id="btn-weather" title="Ubah Cuaca (Cerah / Kabut / Hujan)">
-        <span id="weather-icon">🌤️</span><span class="util-label" id="weather-label">Cerah</span>
+        <span id="weather-icon">☀️</span><span class="util-label" id="weather-label">Cerah</span>
       </button>
       <button class="util-btn" id="btn-time" title="Ubah Waktu (Siang / Senja / Malam)">
         <span id="time-icon">☀️</span><span class="util-label" id="time-label">Siang</span>
       </button>
-      <button class="util-btn" id="btn-gfx" title="Mode Grafik (Ringan untuk Helio G88)">
-        <span id="gfx-label">G88 Ringan</span>
-      </button>
+      <div class="util-btn util-loc" id="dim-badge" title="Lokasi">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        <span>Pantai Sunny Shore</span>
+      </div>
       <button class="util-btn util-icon" id="btn-cam" title="Reset Kamera">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
       </button>
-      <button class="util-btn util-icon" id="btn-mute" title="Audio SFX">
-        <svg id="icon-audio" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      <button id="btn-pause-gear" class="util-btn util-icon gear-inline" type="button" title="Game Menu (Esc)" aria-label="Game Menu">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
     </div>
 
@@ -358,6 +780,466 @@
     <div class="hint-bar">WASD / Joystick gerak • Drag layar putar kamera • Space lompat • J/Q/E/Shift aksi</div>
   </div>
 </div>
+
+
+<!-- Sunny Shore Main Menu Overlay -->
+<div id="ss-main-menu" role="dialog" aria-label="Menu Utama Sunny Shore">
+  <div id="mm-bg-layer"></div>
+  <div id="mm-sunrays"></div>
+  <canvas id="mm-fx-canvas"></canvas>
+  <button id="mm-profile" class="mm-hit mm-profile-live" type="button" aria-label="Profil KLEE">
+    <img class="mm-prof-img" src="./assets/klee_avatar.jpg" alt="Klee" />
+    <span class="mm-prof-meta">
+      <span class="mm-prof-name">KLEE</span>
+      <span class="mm-prof-lv-row">
+        <span class="mm-prof-lv">Lv. 1</span>
+        <span class="mm-prof-bar"><span class="mm-prof-fill"></span></span>
+      </span>
+    </span>
+  </button>
+  <button id="mm-lang" class="mm-hit" type="button" aria-label="Ganti Bahasa"></button>
+  <div id="mm-lang-badge">ID</div>
+  <button id="mm-sound" class="mm-hit" type="button" aria-label="Suara"></button>
+  <button id="mm-full" class="mm-hit" type="button" aria-label="Layar Penuh"></button>
+  <button id="mm-play" class="mm-hit" type="button" aria-label="Play"></button>
+  <button id="mm-setting" class="mm-hit" type="button" aria-label="Setting"></button>
+  <button id="mm-exit" class="mm-hit" type="button" aria-label="Exit"></button>
+  <button id="mm-about" class="mm-hit" type="button" aria-label="About"></button>
+  <button id="mm-credits" class="mm-hit" type="button" aria-label="Credits"></button>
+</div>
+
+<div id="mm-modal-bg" role="dialog" aria-modal="true">
+  <div class="mm-modal">
+    <div class="mm-modal-hdr">
+      <span class="mm-modal-title" id="mm-modal-title">Info</span>
+      <button class="mm-close" id="mm-modal-close" type="button">×</button>
+    </div>
+    <div id="mm-modal-body"></div>
+  </div>
+</div>
+
+<script id="ss-menu-script">
+  (function () {
+    const menu = document.getElementById("ss-main-menu");
+    const modalBg = document.getElementById("mm-modal-bg");
+    const modalTitle = document.getElementById("mm-modal-title");
+    const modalBody = document.getElementById("mm-modal-body");
+    const modalClose = document.getElementById("mm-modal-close");
+    const langBadge = document.getElementById("mm-lang-badge");
+    const soundBtn = document.getElementById("mm-sound");
+
+    let lang = "ID";
+    let menuMuted = false;
+
+    const T = {
+      ID: {
+        profileTitle: "Profil Pemain",
+        settingTitle: "Pengaturan",
+        exitTitle: "Keluar Game",
+        aboutTitle: "Tentang Sunny Shore",
+        creditsTitle: "Kredit",
+        sound: "Suara & Efek",
+        on: "AKTIF",
+        off: "BISU",
+        fullscreen: "Layar Penuh",
+        toggle: "Ubah",
+        exitMsg: "Yakin ingin keluar dari Sunny Shore?",
+        exitYes: "Keluar",
+        exitNo: "Batal",
+        exitFallback: "Tutup tab browser atau tekan tombol kembali untuk keluar.",
+        aboutBody: "<strong>Sunny Shore 3D</strong> adalah dunia pantai anime ringan yang diperluas: jelajahi Pulau Mercusuar timur laut, Taman Piknik selatan, Hutan Sakura utara, dua kincir angin barat, dan kereta uap yang terus berjalan melintasi bukit.",
+        creditsBody: "<strong>Konsep & Desain:</strong> HIKARI<br/><strong>Engine 3D:</strong> Three.js r128<br/><strong>Audio:</strong> Web Audio API (prosedural ringan)<br/><strong>Aset 3D:</strong> klee.glb, neighborhood-diorama.glb, garden_set.glb, train.glb",
+        lv: "Level 1 — Penjelajah Pantai",
+        exp: "XP Petualangan (32 / 100)"
+      },
+      EN: {
+        profileTitle: "Player Profile",
+        settingTitle: "Settings",
+        exitTitle: "Exit Game",
+        aboutTitle: "About Sunny Shore",
+        creditsTitle: "Credits",
+        sound: "Audio & SFX",
+        on: "ON",
+        off: "MUTED",
+        fullscreen: "Fullscreen",
+        toggle: "Toggle",
+        exitMsg: "Are you sure you want to exit Sunny Shore?",
+        exitYes: "Exit",
+        exitNo: "Cancel",
+        exitFallback: "Close this browser tab or press back to exit.",
+        aboutBody: "<strong>Sunny Shore 3D</strong> is a lightweight expanded coastal anime world: explore the NE Lighthouse Island, South Picnic Meadow, North Sakura Grove, twin west windmills, and a continuous steam train following the hills.",
+        creditsBody: "<strong>Concept & Design:</strong> HIKARI<br/><strong>3D Engine:</strong> Three.js r128<br/><strong>Audio:</strong> Web Audio API (lightweight procedural)<br/><strong>3D Assets:</strong> klee.glb, neighborhood-diorama.glb, garden_set.glb, train.glb",
+        lv: "Level 1 — Coastal Explorer",
+        exp: "Adventure XP (32 / 100)"
+      }
+    };
+
+    function openModal(title, htmlContent) {
+      modalTitle.textContent = title;
+      modalBody.innerHTML = htmlContent;
+      modalBg.classList.add("open");
+    }
+    function closeModal() {
+      modalBg.classList.remove("open");
+    }
+    modalClose.addEventListener("click", closeModal);
+    modalBg.addEventListener("click", function (e) {
+      if (e.target === modalBg) closeModal();
+    });
+
+    function syncGameMute() {
+      soundBtn.classList.toggle("is-muted", menuMuted);
+      const hudMute = document.getElementById("btn-mute");
+      if (hudMute && typeof window._ssSetMuted === "function") {
+        window._ssSetMuted(menuMuted);
+      }
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        if (document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().catch(function () {});
+        }
+      } else if (document.exitFullscreen) {
+        document.exitFullscreen().catch(function () {});
+      }
+    }
+
+    // Play
+    document.getElementById("mm-play").addEventListener("click", function () {
+      menu.classList.add("hidden");
+      const btnAtk = document.getElementById("btn-atk");
+      if (typeof window._ssInitAudio === "function") window._ssInitAudio();
+      else if (btnAtk) {
+        // Trigger audio unlock safely on first tap without unwanted attack
+        try { const ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {}
+      }
+      if (!menuMuted && typeof window._ssSetMuted === "function") window._ssSetMuted(false);
+    });
+
+    // Profile HIKARI
+    document.getElementById("mm-profile").addEventListener("click", function () {
+      const t = T[lang];
+      openModal(t.profileTitle,
+        '<div style="display:flex;align-items:center;gap:12px;margin-bottom:8px;">' +
+          '<img src="./assets/klee_avatar.jpg" alt="Klee" style="width:58px;height:58px;border-radius:14px;object-fit:cover;border:2.5px solid #fff;box-shadow:0 4px 12px rgba(24,68,118,0.22);flex-shrink:0;" />' +
+          '<div>' +
+            '<div style="font-size:19px;font-weight:800;color:#1f3b57;">KLEE</div>' +
+            '<div style="color:#4a6b8a;font-size:12.5px;margin-top:2px;">' + t.lv + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="mm-xp-bar"><div class="mm-xp-fill"></div></div>' +
+        '<div style="font-size:11.5px;color:#5d7891;margin-top:5px;">' + t.exp + '</div>'
+      );
+    });
+
+    // Language toggle ID <-> EN
+    document.getElementById("mm-lang").addEventListener("click", function () {
+      lang = lang === "ID" ? "EN" : "ID";
+      langBadge.textContent = lang;
+    });
+
+    // Sound icon toggle
+    soundBtn.addEventListener("click", function () {
+      menuMuted = !menuMuted;
+      syncGameMute();
+    });
+
+    // Fullscreen icon toggle
+    document.getElementById("mm-full").addEventListener("click", toggleFullscreen);
+
+    // Settings modal
+    document.getElementById("mm-setting").addEventListener("click", function () {
+      const t = T[lang];
+      openModal(t.settingTitle,
+        '<div class="mm-row"><span>' + t.sound + '</span><button id="mm-set-snd" class="mm-pill-btn ' + (menuMuted ? 'off' : '') + '" type="button">' + (menuMuted ? t.off : t.on) + '</button></div>' +
+        '<div class="mm-row"><span>' + t.fullscreen + '</span><button id="mm-set-fs" class="mm-pill-btn" type="button">' + t.toggle + '</button></div>' +
+        '<div class="mm-row"><span>Bahasa / Lang</span><button id="mm-set-lng" class="mm-pill-btn" type="button">' + lang + '</button></div>'
+      );
+      document.getElementById("mm-set-snd").addEventListener("click", function () {
+        menuMuted = !menuMuted;
+        syncGameMute();
+        this.textContent = menuMuted ? T[lang].off : T[lang].on;
+        this.classList.toggle("off", menuMuted);
+      });
+      document.getElementById("mm-set-fs").addEventListener("click", toggleFullscreen);
+      document.getElementById("mm-set-lng").addEventListener("click", function () {
+        lang = lang === "ID" ? "EN" : "ID";
+        langBadge.textContent = lang;
+        this.textContent = lang;
+      });
+    });
+
+    // Exit modal
+    document.getElementById("mm-exit").addEventListener("click", function () {
+      const t = T[lang];
+      openModal(t.exitTitle,
+        '<p style="margin:0 0 14px;">' + t.exitMsg + '</p>' +
+        '<div style="display:flex;gap:10px;justify-content:flex-end;">' +
+          '<button id="mm-exit-no" class="mm-pill-btn off" type="button">' + t.exitNo + '</button>' +
+          '<button id="mm-exit-yes" class="mm-pill-btn danger" type="button">' + t.exitYes + '</button>' +
+        '</div>'
+      );
+      document.getElementById("mm-exit-no").addEventListener("click", closeModal);
+      document.getElementById("mm-exit-yes").addEventListener("click", function () {
+        try { window.close(); } catch (e) {}
+        modalBody.innerHTML = '<p style="margin:0;">' + T[lang].exitFallback + '</p>';
+      });
+    });
+
+    // About modal
+    document.getElementById("mm-about").addEventListener("click", function () {
+      openModal(T[lang].aboutTitle, '<p style="margin:0;">' + T[lang].aboutBody + '</p>');
+    });
+
+    // Credits modal
+    document.getElementById("mm-credits").addEventListener("click", function () {
+      openModal(T[lang].creditsTitle, '<p style="margin:0;">' + T[lang].creditsBody + '</p>');
+    });
+
+    // Live animated scenery FX on menu (petals, sunlit pollen, sea sparkles, seagulls)
+    const fxCanvas = document.getElementById("mm-fx-canvas");
+    const fxCtx = fxCanvas.getContext("2d");
+    const bgLayer = document.getElementById("mm-bg-layer");
+    let fxActive = true;
+    let fxRaf = 0;
+
+    function resizeFx() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      fxCanvas.width = Math.floor(window.innerWidth * dpr);
+      fxCanvas.height = Math.floor(window.innerHeight * dpr);
+      fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener("resize", resizeFx);
+    resizeFx();
+
+    // Create particles
+    const petals = [];
+    for (let i = 0; i < 20; i++) {
+      petals.push({
+        x: Math.random(), y: Math.random(),
+        r: 2.5 + Math.random() * 3.8,
+        vx: 0.012 + Math.random() * 0.022,
+        vy: 0.016 + Math.random() * 0.024,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 1.8,
+        ph: Math.random() * Math.PI * 2,
+        pink: Math.random() > 0.62
+      });
+    }
+    const motes = [];
+    for (let i = 0; i < 26; i++) {
+      motes.push({
+        x: Math.random(), y: Math.random(),
+        r: 1.4 + Math.random() * 2.2,
+        vy: -(0.004 + Math.random() * 0.009),
+        ph: Math.random() * Math.PI * 2
+      });
+    }
+    const sparkles = [];
+    for (let i = 0; i < 16; i++) {
+      sparkles.push({
+        x: 0.56 + Math.random() * 0.42,
+        y: 0.48 + Math.random() * 0.28,
+        r: 2.0 + Math.random() * 3.0,
+        sp: 1.6 + Math.random() * 2.2,
+        ph: Math.random() * Math.PI * 2
+      });
+    }
+    const birds = [
+      { x: 0.18, y: 0.16, sp: 0.018, ph: 0.0, sc: 1.0 },
+      { x: 0.52, y: 0.12, sp: 0.014, ph: 2.1, sc: 0.8 },
+      { x: 0.78, y: 0.20, sp: 0.021, ph: 4.3, sc: 0.68 }
+    ];
+
+    // Subtle pointer parallax
+    let pxOff = 0, pyOff = 0;
+    menu.addEventListener("pointermove", function (e) {
+      if (!fxActive) return;
+      const nx = (e.clientX / Math.max(window.innerWidth, 1)) - 0.5;
+      const ny = (e.clientY / Math.max(window.innerHeight, 1)) - 0.5;
+      pxOff = -nx * 14;
+      pyOff = -ny * 10;
+      bgLayer.style.marginLeft = pxOff.toFixed(1) + "px";
+      bgLayer.style.marginTop = pyOff.toFixed(1) + "px";
+    }, { passive: true });
+
+    let lastT = performance.now();
+    function tickFx(now) {
+      if (!fxActive) return;
+      const dt = Math.min((now - lastT) / 1000, 0.05);
+      lastT = now;
+      const t = now * 0.001;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      fxCtx.clearRect(0, 0, w, h);
+
+      // Sea sparkles
+      for (let i = 0; i < sparkles.length; i++) {
+        const s = sparkles[i];
+        const a = Math.max(0, Math.sin(t * s.sp + s.ph));
+        if (a < 0.25) continue;
+        fxCtx.globalAlpha = a * 0.75;
+        fxCtx.fillStyle = "#fffef0";
+        fxCtx.beginPath();
+        fxCtx.ellipse(s.x * w, s.y * h, s.r * (1.2 + a), s.r * 0.35, 0, 0, Math.PI * 2);
+        fxCtx.fill();
+      }
+
+      // Floating sunlit pollen motes
+      for (let i = 0; i < motes.length; i++) {
+        const m = motes[i];
+        m.y += m.vy * dt;
+        m.x += Math.sin(t * 0.8 + m.ph) * 0.006 * dt;
+        if (m.y < -0.02) { m.y = 1.02; m.x = Math.random(); }
+        const a = 0.28 + 0.35 * (0.5 + 0.5 * Math.sin(t * 1.9 + m.ph));
+        fxCtx.globalAlpha = a;
+        fxCtx.fillStyle = "#fff8cc";
+        fxCtx.beginPath();
+        fxCtx.arc(m.x * w, m.y * h, m.r, 0, Math.PI * 2);
+        fxCtx.fill();
+      }
+
+      // Gentle falling flower petals
+      for (let i = 0; i < petals.length; i++) {
+        const p = petals[i];
+        p.x += (p.vx + Math.sin(t * 1.1 + p.ph) * 0.008) * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+        if (p.x > 1.05 || p.y > 1.05) {
+          p.x = Math.random() * 0.9 - 0.1;
+          p.y = -0.04;
+        }
+        fxCtx.save();
+        fxCtx.translate(p.x * w, p.y * h);
+        fxCtx.rotate(p.rot);
+        fxCtx.globalAlpha = 0.78;
+        fxCtx.fillStyle = p.pink ? "#ffd1df" : "#ffffff";
+        fxCtx.beginPath();
+        fxCtx.ellipse(0, 0, p.r, p.r * 0.55, 0, 0, Math.PI * 2);
+        fxCtx.fill();
+        fxCtx.restore();
+      }
+
+      // Gliding white seagulls
+      fxCtx.strokeStyle = "rgba(255,255,255,0.85)";
+      fxCtx.lineCap = "round";
+      for (let i = 0; i < birds.length; i++) {
+        const b = birds[i];
+        b.x += b.sp * dt;
+        if (b.x > 1.1) { b.x = -0.08; b.y = 0.09 + Math.random() * 0.16; }
+        const bx = b.x * w;
+        const by = (b.y + Math.sin(t * 0.9 + b.ph) * 0.012) * h;
+        const flap = Math.sin(t * 4.2 + b.ph) * 5.0 * b.sc;
+        const span = 11.0 * b.sc;
+        fxCtx.globalAlpha = 0.78;
+        fxCtx.lineWidth = 2.0 * b.sc;
+        fxCtx.beginPath();
+        fxCtx.moveTo(bx - span, by - flap * 0.7);
+        fxCtx.quadraticCurveTo(bx - span * 0.45, by - 5.5 * b.sc + flap * 0.4, bx, by);
+        fxCtx.quadraticCurveTo(bx + span * 0.45, by - 5.5 * b.sc + flap * 0.4, bx + span, by - flap * 0.7);
+        fxCtx.stroke();
+      }
+      fxCtx.globalAlpha = 1;
+      fxRaf = requestAnimationFrame(tickFx);
+    }
+    fxRaf = requestAnimationFrame(tickFx);
+
+    // Pause FX loop as soon as player clicks Play (0% CPU during gameplay!)
+    document.getElementById("mm-play").addEventListener("click", function () {
+      setTimeout(function () {
+        fxActive = false;
+        if (fxRaf) cancelAnimationFrame(fxRaf);
+      }, 480);
+    });
+  })();
+</script>
+
+
+
+
+<!-- Cozy Anime Pause / Game Menu -->
+<div id="ss-pause-menu" role="dialog" aria-label="Game Menu">
+  <div class="pm-card">
+    <span class="pm-daisy-top">🌼</span>
+    <div class="pm-ribbon">Game Menu</div>
+    <span class="pm-boat">⛵</span>
+
+    <button id="pm-resume" class="pm-btn primary" type="button">
+      <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+      <span>Resume</span>
+      <span class="pm-flower">🌼</span>
+    </button>
+
+    <button id="pm-setting" class="pm-btn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Setting</span>
+      <span class="pm-flower">🌼</span>
+    </button>
+
+    <button id="pm-mainmenu" class="pm-btn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      <span>Main Menu</span>
+      <span class="pm-flower">🌼</span>
+    </button>
+
+    <button id="pm-exit" class="pm-btn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+      <span>Exit Game</span>
+      <span class="pm-flower">🌼</span>
+    </button>
+  </div>
+</div>
+
+<script id="ss-pause-script">
+  (function () {
+    const pauseMenu = document.getElementById("ss-pause-menu");
+    const gearBtn = document.getElementById("btn-pause-gear");
+    const sceneCanvas = document.getElementById("scene-canvas");
+    const mainMenu = document.getElementById("ss-main-menu");
+
+    function openPause() {
+      if (mainMenu && !mainMenu.classList.contains("hidden")) return;
+      pauseMenu.classList.add("open");
+      if (sceneCanvas) sceneCanvas.classList.add("ss-blurred");
+    }
+    function closePause() {
+      pauseMenu.classList.remove("open");
+      if (sceneCanvas) sceneCanvas.classList.remove("ss-blurred");
+    }
+
+    gearBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (pauseMenu.classList.contains("open")) closePause();
+      else openPause();
+    });
+    document.getElementById("pm-resume").addEventListener("click", closePause);
+    pauseMenu.addEventListener("click", function (e) {
+      if (e.target === pauseMenu) closePause();
+    });
+
+    // Reuse main menu's frosted Setting & Exit modals!
+    document.getElementById("pm-setting").addEventListener("click", function () {
+      const mmSet = document.getElementById("mm-setting");
+      if (mmSet) mmSet.click();
+    });
+    document.getElementById("pm-exit").addEventListener("click", function () {
+      const mmExit = document.getElementById("mm-exit");
+      if (mmExit) mmExit.click();
+    });
+    document.getElementById("pm-mainmenu").addEventListener("click", function () {
+      closePause();
+      if (mainMenu) mainMenu.classList.remove("hidden");
+    });
+
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        if (pauseMenu.classList.contains("open")) closePause();
+        else openPause();
+      }
+    });
+  })();
+</script>
 
 <script src="./three.min.js"></script>
 <script src="./GLTFLoader.js"></script>

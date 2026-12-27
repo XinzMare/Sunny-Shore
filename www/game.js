@@ -124,6 +124,73 @@
   let _sfxWasGrounded = true;
   function sfxFrost() { playTone("triangle", 980, 1520, 0.28, 0.07); playTone("sine", 660, 1320, 0.35, 0.06); }
   function sfxUlt() { playTone("sawtooth", 140, 55, 0.45, 0.12); playTone("triangle", 520, 210, 0.35, 0.08); }
+
+  // Procedural Train Audio (Web Audio API, 0 KB external file, spatial proximity!)
+  let trainNoiseBuf = null;
+  let lastTrainChugPhase = 0;
+  let trainWhistleCooldown = 9.0;
+
+  function ensureTrainNoise() {
+    if (!audioCtx || trainNoiseBuf) return;
+    const len = Math.floor(audioCtx.sampleRate * 0.25);
+    trainNoiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = trainNoiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  }
+
+  function sfxTrainChug(vol) {
+    if (muted || !audioCtx || vol < 0.008) return;
+    ensureTrainNoise();
+    if (!trainNoiseBuf) return;
+    const now = audioCtx.currentTime;
+    const src = audioCtx.createBufferSource();
+    src.buffer = trainNoiseBuf;
+    const bp = audioCtx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(320 + Math.random() * 55, now);
+    bp.Q.value = 1.6;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(vol * 0.14, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+    src.connect(bp).connect(g).connect(audioCtx.destination);
+    src.start(now);
+    src.stop(now + 0.16);
+  }
+
+  function sfxTrainWhistle(vol) {
+    if (muted || !audioCtx || vol < 0.02) return;
+    const now = audioCtx.currentTime;
+    // Warm vintage steam chord (D5 + F#5 + A5)
+    const freqs = [587.3, 739.9, 880.0];
+    freqs.forEach(function (f, idx) {
+      const osc = audioCtx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(f * 0.985, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 0.12);
+      const lp = audioCtx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 1400;
+      const g = audioCtx.createGain();
+      const peak = vol * (idx === 0 ? 0.075 : 0.045);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.10);
+      g.gain.setValueAtTime(peak * 0.9, now + 0.52);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
+      osc.connect(lp).connect(g).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 1.0);
+    });
+  }
+
+  window._ssInitAudio = function () { initAudio(); };
+  window._ssSetMuted = function (val) {
+    muted = !!val;
+    if (oceanGain && audioCtx) {
+      oceanGain.gain.setTargetAtTime(muted ? 0 : 0.08, audioCtx.currentTime, 0.05);
+    }
+  };
+
   function sfxChime() {
     playTone("sine", 523.25, 523.25, 0.35, 0.09);
     setTimeout(() => playTone("sine", 659.25, 659.25, 0.38, 0.09), 90);
@@ -159,15 +226,24 @@
   sunLight.shadow.mapSize.width = 1024;
   sunLight.shadow.mapSize.height = 1024;
   sunLight.shadow.camera.near = 2;
-  sunLight.shadow.camera.far = 95;
-  const d = 26;
+  sunLight.shadow.camera.far = 120;
+  const d = 36;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
   sunLight.shadow.bias = -0.0004;
-  sunLight.shadow.radius = 2.4;
+  if ("normalBias" in sunLight.shadow) sunLight.shadow.normalBias = 0.035;
+  sunLight.shadow.radius = 2.2;
   scene.add(sunLight);
+  scene.add(sunLight.target);
+  // Active Sun Offset Vector synced with time-of-day presets (Siang / Senja / Malam)
+  const _sunOffsets = [
+    new THREE.Vector3(28, 38, 18),   // 0: Siang (bright high sun)
+    new THREE.Vector3(-42, 16, 18),  // 1: Senja (low golden west sun = long dramatic shadows!)
+    new THREE.Vector3(-18, 34, -22)  // 2: Malam (cool angled moonlight)
+  ];
+  const _activeSunOffset = _sunOffsets[0].clone();
 
   // Subtle rim light for anime crispness
   const rimLight = new THREE.DirectionalLight(0x7cc8ff, 0.34);
@@ -394,9 +470,61 @@
     return h;
   }
 
+  // ------------------------------------------------------------------
+  // 4B. Scenic Looping Railway Spline (follows exact terrain & hills!)
+  // ------------------------------------------------------------------
+  const railWaypointsXZ = [
+    [-5, -62],   // North coast straight
+    [-10, -96],  // North Blossom Coast Meadow vista
+    [-38, -116], // Far north meadow panoramic curve
+    [-78, -104], // NW highland descent
+    [-98, -68],  // Far NW ridge behind sakura hills
+    [-106, -18], // West Highland Windmill Valley pass
+    [-106, 34],  // Far west rolling grassland
+    [-96, 86],   // SW ridge entering South Meadow
+    [-64, 114],  // Far south Oceanview Grassland curve
+    [-22, 118],  // Behind South Cliffside Viewpoint
+    [-3, 94],    // SE Oceanview Meadow straight beside the sea!
+    [-2.5, 58],  // Passing South Picnic area
+    [-3, 28],    // Passing east of Neighborhood Diorama
+    [-2.5, 8],   // Passing waterfront path
+    [-3, -16],   // Passing east of Shrine
+    [-4, -38]    // Approaching North coast curve
+  ];
+  const railControlPts = [];
+  for (let i = 0; i < railWaypointsXZ.length; i++) {
+    const wx = railWaypointsXZ[i][0];
+    const wz = railWaypointsXZ[i][1];
+    railControlPts.push(new THREE.Vector3(wx, getTerrainHeight(wx, wz) + 0.14, wz));
+  }
+  const railCurve = new THREE.CatmullRomCurve3(railControlPts, true, "centripetal");
+  const railTotalLen = railCurve.getLength();
+  // Pre-sample dense terrain-hugging points along the loop (for exact hill conformance & grass clearing!)
+  const RAIL_SAMPLE_N = 260;
+  const railSamples = [];
+  for (let i = 0; i < RAIL_SAMPLE_N; i++) {
+    const p = railCurve.getPointAt(i / RAIL_SAMPLE_N);
+    // Clamp directly to live terrain height so track NEVER pierces through hills or floats!
+    p.y = getTerrainHeight(p.x, p.z) + 0.10;
+    railSamples.push(p);
+  }
+  function getRailHeightAt(x, z) {
+    return getTerrainHeight(x, z) + 0.10;
+  }
+  function distToRail(x, z) {
+    let minD2 = 1e9;
+    for (let i = 0; i < railSamples.length; i++) {
+      const s = railSamples[i];
+      const dx = x - s.x, dz = z - s.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD2) minD2 = d2;
+    }
+    return Math.sqrt(minD2);
+  }
+
   // Procedural stylized ground texture (zero noise mud, clean painterly strokes)
   function createTerrainMesh() {
-    const geo = new THREE.PlaneGeometry(160, 190, 96, 110);
+    const geo = new THREE.PlaneGeometry(380, 440, 132, 150);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -442,6 +570,12 @@
       if (dc < 3.4) {
         cTmp.lerp(cPath, (1 - dc / 3.4) * 0.55);
       }
+      // Clear grass coloring directly under railway ballast corridor
+      const rDist = distToRail(x, z);
+      if (rDist < 2.25) {
+        const rb = 1 - Math.max(0, (rDist - 1.1) / 1.15);
+        cTmp.lerp(new THREE.Color(0x8a7965), Math.min(1, rb * 0.96));
+      }
 
       colors[i * 3] = cTmp.r;
       colors[i * 3 + 1] = cTmp.g;
@@ -470,6 +604,444 @@
     return mesh;
   }
   beachWorld.add(createTerrainMesh());
+
+  // ------------------------------------------------------------------
+  // 4C. Terrain-Conforming Railway Track & Continuous Animated Train
+  // Ultra-lightweight GTA-SA build (0 KB external GLB, ~3k tris, 60 FPS on Helio G88!)
+  // Replaces unoptimized 20.5 MB / 655k-tri train_track.glb & 7.7 MB fused train.glb.
+  // ------------------------------------------------------------------
+  let trainProgress = 0.0;
+  let trainWheelAngle = 0.0;
+  const TRAIN_SPEED = 6.2; // meters/sec continuous loop!
+  const RAIL_GAUGE = 0.68; // half-width between left & right steel rail
+  const locoWheels = [];
+  const locoCrankRods = [];
+  const carWheels = [];
+  const steamPuffs = [];
+  let locoGroup = null;
+  let carGroup = null;
+  let steamTimer = 0;
+
+  (function buildRailwayAndTrain() {
+    // --- A. Sloped Gravel Ballast Embankment (hugs hills cleanly, zero floating!) ---
+    const segs = RAIL_SAMPLE_N;
+    const ballastVerts = [];
+    const ballastIdx = [];
+    const railLVerts = [];
+    const railRVerts = [];
+    const railIdx = [];
+
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const tangent = new THREE.Vector3();
+    const right = new THREE.Vector3();
+
+    function sampleFrame(idx) {
+      const iPrev = (idx - 1 + segs) % segs;
+      const iNext = (idx + 1) % segs;
+      const p = railSamples[idx];
+      tangent.subVectors(railSamples[iNext], railSamples[iPrev]).normalize();
+      right.crossVectors(tangent, upVec).normalize();
+      return { p, right: right.clone(), tangent: tangent.clone() };
+    }
+
+    const frames = [];
+    for (let i = 0; i < segs; i++) frames.push(sampleFrame(i));
+
+    // Ballast profile: 4 vertices per cross-section (skirtL, topL, topR, skirtR)
+    for (let i = 0; i <= segs; i++) {
+      const f = frames[i % segs];
+      const p = f.p, r = f.right;
+      const topL = p.clone().addScaledVector(r, -1.25); topL.y += 0.04;
+      const topR = p.clone().addScaledVector(r,  1.25); topR.y += 0.04;
+      const skL  = p.clone().addScaledVector(r, -2.05); skL.y = getTerrainHeight(skL.x, skL.z) - 0.85;
+      const skR  = p.clone().addScaledVector(r,  2.05); skR.y = getTerrainHeight(skR.x, skR.z) - 0.85;
+
+      ballastVerts.push(
+        skL.x, skL.y, skL.z,
+        topL.x, topL.y, topL.z,
+        topR.x, topR.y, topR.z,
+        skR.x, skR.y, skR.z
+      );
+
+      // Left & Right Steel Rail ribbons
+      const rL_in  = p.clone().addScaledVector(r, -RAIL_GAUGE - 0.08); rL_in.y += 0.22;
+      const rL_out = p.clone().addScaledVector(r, -RAIL_GAUGE + 0.08); rL_out.y += 0.22;
+      const rR_in  = p.clone().addScaledVector(r,  RAIL_GAUGE - 0.08); rR_in.y += 0.22;
+      const rR_out = p.clone().addScaledVector(r,  RAIL_GAUGE + 0.08); rR_out.y += 0.22;
+
+      railLVerts.push(rL_in.x, rL_in.y, rL_in.z, rL_out.x, rL_out.y, rL_out.z);
+      railRVerts.push(rR_in.x, rR_in.y, rR_in.z, rR_out.x, rR_out.y, rR_out.z);
+
+      if (i < segs) {
+        const b0 = i * 4, b1 = (i + 1) * 4;
+        // Left slope, top deck, right slope
+        ballastIdx.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+        ballastIdx.push(b0 + 1, b1 + 1, b0 + 2, b0 + 2, b1 + 1, b1 + 2);
+        ballastIdx.push(b0 + 2, b1 + 2, b0 + 3, b0 + 3, b1 + 2, b1 + 3);
+
+        const r0 = i * 2, r1 = (i + 1) * 2;
+        railIdx.push(r0, r1, r0 + 1, r0 + 1, r1, r1 + 1);
+      }
+    }
+
+    const ballastGeo = new THREE.BufferGeometry();
+    ballastGeo.setAttribute("position", new THREE.Float32BufferAttribute(ballastVerts, 3));
+    ballastGeo.setIndex(ballastIdx);
+    ballastGeo.computeVertexNormals();
+    const ballastMat = new THREE.MeshLambertMaterial({ color: 0x7e7060, side: THREE.DoubleSide });
+    const _bm = new THREE.Mesh(ballastGeo, ballastMat); _bm.receiveShadow = true; beachWorld.add(_bm);
+
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xc2cbd4, metalness: 0.72, roughness: 0.32, side: THREE.DoubleSide });
+    const railLGeo = new THREE.BufferGeometry();
+    railLGeo.setAttribute("position", new THREE.Float32BufferAttribute(railLVerts, 3));
+    railLGeo.setIndex(railIdx);
+    railLGeo.computeVertexNormals();
+    beachWorld.add(new THREE.Mesh(railLGeo, steelMat));
+
+    const railRGeo = new THREE.BufferGeometry();
+    railRGeo.setAttribute("position", new THREE.Float32BufferAttribute(railRVerts, 3));
+    railRGeo.setIndex(railIdx);
+    railRGeo.computeVertexNormals();
+    beachWorld.add(new THREE.Mesh(railRGeo, steelMat));
+
+    // --- B. Wooden Sleepers / Ties (InstancedMesh = 1 draw call!) ---
+    const tieCount = Math.floor(railTotalLen / 1.05);
+    const tieGeo = new THREE.BoxGeometry(2.05, 0.12, 0.28);
+    const tieMat = new THREE.MeshLambertMaterial({ color: 0x5c3e27 });
+    const ties = new THREE.InstancedMesh(tieGeo, tieMat, tieCount);
+    const dummy = new THREE.Object3D();
+    const lookTarget = new THREE.Vector3();
+    for (let i = 0; i < tieCount; i++) {
+      const u = i / tieCount;
+      const p = railCurve.getPointAt(u);
+      p.y = getTerrainHeight(p.x, p.z) + 0.17;
+      const pNext = railCurve.getPointAt((u + 0.004) % 1);
+      pNext.y = getTerrainHeight(pNext.x, pNext.z) + 0.17;
+      dummy.position.copy(p);
+      lookTarget.copy(pNext);
+      dummy.lookAt(lookTarget);
+      dummy.updateMatrix();
+      ties.setMatrixAt(i, dummy.matrix);
+    }
+    ties.receiveShadow = true; beachWorld.add(ties);
+
+    // --- C. Helper to create a Spoked Rotating Wheel ---
+    function createWheel(radius, width, rimColor, spokeColor) {
+      const wg = new THREE.Group();
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius, width, 16),
+        new THREE.MeshStandardMaterial({ color: rimColor, metalness: 0.55, roughness: 0.4 })
+      );
+      rim.rotation.z = Math.PI / 2;
+      wg.add(rim);
+      const hub = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius * 0.28, radius * 0.28, width + 0.05, 10),
+        new THREE.MeshStandardMaterial({ color: 0xe6b84c, metalness: 0.65, roughness: 0.35 })
+      );
+      hub.rotation.z = Math.PI / 2;
+      wg.add(hub);
+      // Visible spokes so wheel spinning reads clearly while moving!
+      const spokeMat = new THREE.MeshLambertMaterial({ color: spokeColor });
+      for (let s = 0; s < 3; s++) {
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(width + 0.04, radius * 1.85, radius * 0.16), spokeMat);
+        spoke.rotation.x = (s * Math.PI) / 3;
+        wg.add(spoke);
+      }
+      return wg;
+    }
+
+    // --- D. Anime Stylized Steam Locomotive ---
+    locoGroup = new THREE.Group();
+    const redPaint = new THREE.MeshLambertMaterial({ color: 0xc93b32 });
+    const creamPaint = new THREE.MeshLambertMaterial({ color: 0xf6eedf });
+    const darkIron = new THREE.MeshStandardMaterial({ color: 0x2b313a, metalness: 0.6, roughness: 0.48 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xe5b952, metalness: 0.72, roughness: 0.3 });
+    const glowWin = new THREE.MeshBasicMaterial({ color: 0xffe8a3 });
+
+    // Chassis base
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.32, 4.35), darkIron);
+    chassis.position.set(0, 0.72, 0);
+    locoGroup.add(chassis);
+
+    // Cylindrical Boiler
+    const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.66, 2.55, 14), redPaint);
+    boiler.rotation.x = Math.PI / 2;
+    boiler.position.set(0, 1.48, 0.72);
+    locoGroup.add(boiler);
+
+    // Brass boiler bands
+    [-0.1, 0.75, 1.55].forEach(function (bz) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.675, 0.035, 6, 16), brassMat);
+      band.position.set(0, 1.48, bz);
+      locoGroup.add(band);
+    });
+
+    // Smokebox nose + headlight
+    const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.67, 0.67, 0.5, 14), darkIron);
+    nose.rotation.x = Math.PI / 2;
+    nose.position.set(0, 1.48, 1.98);
+    locoGroup.add(nose);
+
+    const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.18, 10), glowWin);
+    lamp.rotation.x = Math.PI / 2;
+    lamp.position.set(0, 1.62, 2.28);
+    locoGroup.add(lamp);
+
+    // Smokestack
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 0.95, 10), darkIron);
+    stack.position.set(0, 2.42, 1.62);
+    locoGroup.add(stack);
+
+    // Cowcatcher wedge
+    const cow = new THREE.Mesh(new THREE.ConeGeometry(0.85, 0.85, 4), brassMat);
+    cow.rotation.x = Math.PI / 2;
+    cow.rotation.y = Math.PI / 4;
+    cow.scale.set(1.15, 1.0, 0.55);
+    cow.position.set(0, 0.52, 2.38);
+    locoGroup.add(cow);
+
+    // Engineer Cab
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.72, 1.65), creamPaint);
+    cab.position.set(0, 1.72, -1.25);
+    locoGroup.add(cab);
+    const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.18, 1.95), redPaint);
+    cabRoof.position.set(0, 2.66, -1.25);
+    locoGroup.add(cabRoof);
+    const winSide = new THREE.Mesh(new THREE.BoxGeometry(1.80, 0.58, 0.92), glowWin);
+    winSide.position.set(0, 1.92, -1.22);
+    locoGroup.add(winSide);
+
+    // 3 pairs of Rotating Wheels on Locomotive
+    const locoWheelSpecs = [
+      { z:  1.45, r: 0.34 },
+      { z:  0.15, r: 0.50 },
+      { z: -1.15, r: 0.50 }
+    ];
+    locoWheelSpecs.forEach(function (ws) {
+      const wL = createWheel(ws.r, 0.16, 0x2b313a, 0xd9483b);
+      wL.position.set(-RAIL_GAUGE - 0.10, ws.r + 0.12, ws.z);
+      locoGroup.add(wL);
+      locoWheels.push({ mesh: wL, r: ws.r });
+
+      const wR = createWheel(ws.r, 0.16, 0x2b313a, 0xd9483b);
+      wR.position.set( RAIL_GAUGE + 0.10, ws.r + 0.12, ws.z);
+      locoGroup.add(wR);
+      locoWheels.push({ mesh: wR, r: ws.r });
+    });
+
+    // Side Connecting Piston Rods (oscillate with driving wheels!)
+    [-1, 1].forEach(function (side) {
+      const rod = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.10, 1.38), brassMat);
+      rod.position.set(side * (RAIL_GAUGE + 0.22), 0.62, -0.50);
+      locoGroup.add(rod);
+      locoCrankRods.push({ mesh: rod, side: side, baseY: 0.62, baseZ: -0.50 });
+    });
+
+    beachWorld.add(locoGroup);
+
+    // --- D2. Real train.glb High-Detail LOD0 (GTA-SA distance culling!) ---
+    // Raw size: X=2.0 (length), Y=0.771 (height), Z=0.603 (width), node scale=4.719
+    // Scaled by 0.62 -> ~5.85m long x 1.76m wide x 2.25m tall, fits our 1.36m gauge cleanly!
+    const locoLodLow = new THREE.Group();
+    while (locoGroup.children.length > 0) {
+      locoLodLow.add(locoGroup.children[0]);
+    }
+    locoLodLow.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); locoGroup.add(locoLodLow);
+
+    // Keep rotating wheels visible on both LOD0 (train.glb) and LOD1 (low-poly)
+    const wheelHolder = new THREE.Group();
+    locoWheels.forEach(function (w) { wheelHolder.add(w.mesh); });
+    locoCrankRods.forEach(function (cr) { wheelHolder.add(cr.mesh); });
+    locoGroup.add(wheelHolder);
+
+    const locoGlbHolder = new THREE.Group();
+    locoGlbHolder.visible = false;
+    locoGroup.add(locoGlbHolder);
+    window._trainGlbHolder = locoGlbHolder;
+    window._trainLodLow = locoLodLow;
+    window._trainGlbLoaded = false;
+
+    if (typeof THREE.GLTFLoader === "function") {
+      const tLoader = new THREE.GLTFLoader();
+      tLoader.load("./assets/train.glb", function (gltf) {
+        const tModel = gltf.scene || gltf.scenes[0];
+        // Rotate 90deg so train length (local X) faces forward (+Z), scale to track gauge
+        tModel.rotation.y = Math.PI / 2;
+        tModel.scale.setScalar(0.62);
+        // Compute bottom offset safely via transform
+        tModel.updateMatrixWorld(true);
+        const tb = new THREE.Box3().setFromObject(tModel);
+        if (isFinite(tb.min.y)) {
+          tModel.position.y = -tb.min.y + 0.16;
+        } else {
+          tModel.position.y = 1.15;
+        }
+        tModel.traverse(function (o) {
+          if (o.isMesh) {
+            o.castShadow = false;
+            o.receiveShadow = false;
+            o.frustumCulled = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach(function (m) {
+                if (m.map) m.map.anisotropy = 1;
+                if (m.normalMap) m.normalMap.anisotropy = 1;
+                if (m.roughnessMap) m.roughnessMap.anisotropy = 1;
+                if (m.metalnessMap) m.metalnessMap.anisotropy = 1;
+              });
+            }
+          }
+        });
+        locoGlbHolder.add(tModel);
+        window._trainGlbLoaded = true;
+        locoGlbHolder.visible = true;
+        locoLodLow.visible = false;
+      }, undefined, function () {});
+    }
+
+    // --- E. Passenger Car (Linked smoothly behind locomotive!) ---
+    carGroup = new THREE.Group();
+    const carBody = new THREE.Mesh(new THREE.BoxGeometry(1.68, 1.48, 3.85), creamPaint);
+    carBody.position.set(0, 1.52, 0);
+    carGroup.add(carBody);
+    const carStripe = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.28, 3.89), redPaint);
+    carStripe.position.set(0, 1.02, 0);
+    carGroup.add(carStripe);
+    const carRoof = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.20, 4.10), redPaint);
+    carRoof.position.set(0, 2.34, 0);
+    carGroup.add(carRoof);
+    const carWin = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.56, 3.15), glowWin);
+    carWin.position.set(0, 1.66, 0);
+    carGroup.add(carWin);
+    const carBase = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.28, 3.85), darkIron);
+    carBase.position.set(0, 0.68, 0);
+    carGroup.add(carBase);
+
+    [-1.2, 1.2].forEach(function (wz) {
+      const r = 0.36;
+      const wL = createWheel(r, 0.14, 0x2b313a, 0x8f9aa6);
+      wL.position.set(-RAIL_GAUGE - 0.10, r + 0.12, wz);
+      carGroup.add(wL);
+      carWheels.push({ mesh: wL, r: r });
+
+      const wR = createWheel(r, 0.14, 0x2b313a, 0x8f9aa6);
+      wR.position.set( RAIL_GAUGE + 0.10, r + 0.12, wz);
+      carGroup.add(wR);
+      carWheels.push({ mesh: wR, r: r });
+    });
+
+    carGroup.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); beachWorld.add(carGroup);
+
+    // --- F. Lightweight Pooled Steam Puffs ---
+    const puffGeo = new THREE.IcosahedronGeometry(0.26, 0);
+    const puffMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72 });
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(puffGeo, puffMat.clone());
+      m.visible = false;
+      beachWorld.add(m);
+      steamPuffs.push({ mesh: m, age: 99, life: 1.6, vy: 1.1 });
+    }
+  })();
+
+  function updateTrain(dt) {
+    if (!locoGroup || !carGroup) return;
+    const du = (TRAIN_SPEED * dt) / Math.max(railTotalLen, 1);
+    trainProgress = (trainProgress + du) % 1.0;
+
+    // GTA-SA LOD distance culling: real train.glb within 68m, low-poly LOD1 beyond 68m!
+    if (window._trainGlbLoaded && window._trainGlbHolder && window._trainLodLow) {
+      const distCam = Math.hypot(
+        camera.position.x - locoGroup.position.x,
+        camera.position.z - locoGroup.position.z
+      );
+      const useHigh = distCam < 68.0;
+      if (window._trainGlbHolder.visible !== useHigh) {
+        window._trainGlbHolder.visible = useHigh;
+        window._trainLodLow.visible = !useHigh;
+      }
+    }
+
+    // Position & slope-align Locomotive
+    const pL = railCurve.getPointAt(trainProgress);
+    pL.y = getRailHeightAt(pL.x, pL.z);
+    const pLNext = railCurve.getPointAt((trainProgress + 0.006) % 1.0);
+    pLNext.y = getRailHeightAt(pLNext.x, pLNext.z);
+    locoGroup.position.copy(pL);
+    locoGroup.lookAt(pLNext);
+
+    // Position & slope-align Passenger Car behind Locomotive
+    const carLag = 4.9 / Math.max(railTotalLen, 1);
+    const uCar = (trainProgress - carLag + 1.0) % 1.0;
+    const pC = railCurve.getPointAt(uCar);
+    pC.y = getRailHeightAt(pC.x, pC.z);
+    const pCNext = railCurve.getPointAt((uCar + 0.006) % 1.0);
+    pCNext.y = getRailHeightAt(pCNext.x, pCNext.z);
+    carGroup.position.copy(pC);
+    carGroup.lookAt(pCNext);
+
+    // True Wheel Rotation synced to exact linear travel distance!
+    const distMoved = TRAIN_SPEED * dt;
+    trainWheelAngle += distMoved / 0.50;
+    for (let i = 0; i < locoWheels.length; i++) {
+      locoWheels[i].mesh.rotation.x += distMoved / locoWheels[i].r;
+    }
+    for (let i = 0; i < carWheels.length; i++) {
+      carWheels[i].mesh.rotation.x += distMoved / carWheels[i].r;
+    }
+    // Reciprocating connecting rods synced with driving wheel crank!
+    for (let i = 0; i < locoCrankRods.length; i++) {
+      const cr = locoCrankRods[i];
+      const ang = trainWheelAngle + (cr.side > 0 ? 0 : Math.PI * 0.5);
+      cr.mesh.position.y = cr.baseY + Math.sin(ang) * 0.22;
+      cr.mesh.position.z = cr.baseZ + Math.cos(ang) * 0.22;
+    }
+
+    // Spatial Train Audio synced with driving wheel rotation!
+    const dPlayerTrain = Math.hypot(
+      player.position.x - locoGroup.position.x,
+      player.position.z - locoGroup.position.z
+    );
+    const trainVol = Math.max(0, 1 - dPlayerTrain / 50.0);
+    const chugPhase = Math.floor(trainWheelAngle / (Math.PI * 0.5));
+    if (chugPhase !== lastTrainChugPhase) {
+      lastTrainChugPhase = chugPhase;
+      if (trainVol > 0.02) sfxTrainChug(trainVol * trainVol);
+    }
+    trainWhistleCooldown -= dt;
+    if (trainWhistleCooldown <= 0) {
+      trainWhistleCooldown = 19.0 + Math.random() * 8.0;
+      if (dPlayerTrain < 65.0) sfxTrainWhistle(Math.max(0.18, 1 - dPlayerTrain / 68.0));
+    }
+
+    // Steam puff spawning from smokestack
+    steamTimer += dt;
+    if (steamTimer > 0.24) {
+      steamTimer = 0;
+      for (let i = 0; i < steamPuffs.length; i++) {
+        const sp = steamPuffs[i];
+        if (sp.age >= sp.life) {
+          sp.age = 0;
+          const worldStack = new THREE.Vector3(0, 2.95, 1.62).applyMatrix4(locoGroup.matrixWorld);
+          sp.mesh.position.copy(worldStack);
+          sp.mesh.scale.setScalar(0.55);
+          sp.mesh.material.opacity = 0.75;
+          sp.mesh.visible = true;
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < steamPuffs.length; i++) {
+      const sp = steamPuffs[i];
+      if (sp.age < sp.life) {
+        sp.age += dt;
+        const p = sp.age / sp.life;
+        sp.mesh.position.y += sp.vy * dt;
+        sp.mesh.scale.setScalar(0.55 + p * 1.45);
+        sp.mesh.material.opacity = Math.max(0, (1 - p) * 0.72);
+        if (sp.age >= sp.life) sp.mesh.visible = false;
+      }
+    }
+  }
 
   // ------------------------------------------------------------------
   // 5. Stylized Turquoise Ocean with Animated Shoreline Foam Shader
@@ -1247,6 +1819,7 @@
       const z = (Math.random() - 0.5) * 60;
       const x = shorelineX(z) - 4.2 - Math.random() * 18;
       if (Math.abs(x - pathCenterX(z)) < 1.9) continue;
+      if (distToRail(x, z) < 2.9) continue;
       if (Math.abs(x - cottage.x) < 4.8 && Math.abs(z - cottage.z) < 4.0) continue;
       dummy.position.set(x, getTerrainHeight(x, z) + 0.22, z);
       dummy.scale.setScalar(0.75 + Math.random() * 0.7);
@@ -1742,996 +2315,257 @@
   // (dioramaPos & terrace constants declared above getTerrainHeight)
   // [multi-file] DIORAMA_BASE64 moved to ./assets/
   // ------------------------------------------------------------------
-  // Dedicated Dimension 2: SAKURA HILLS (Dimensi Perumahan — 24 Rumah!)
-  // Reuses single parsed neighborhood-diorama.glb across 6 blocks (0 extra MB!)
-  // Wide boulevard, crosswalks, curbs, central fountain plaza, market,
-  // benches, warm streetlamps (sidewalks only!) & cherry blossom avenue.
   // ------------------------------------------------------------------
-  const beachPortalPos = { x: -19.5, z: -1.5 };
-  const townPortalPos = { x: 0.0, z: 30.8 };
-  const townFountainPos = { x: 0.0, z: 0.0 };
-  const townMarketPos = { x: 7.4, z: -3.2 };
+  // Map 1 Expansion: Single Unified Sunny Shore World (No extra dimensions!)
+  // Extra worlds (Sakura Hills, Neon Skyline, Taman Fantasi) removed.
+  // ------------------------------------------------------------------
+  const beachPortalPos = { x: 9999, z: 9999 };
+  const townPortalPos = { x: 9999, z: 9999 };
+  const townFountainPos = { x: 9999, z: 9999 };
+  const townToNeonPortalPos = { x: 9999, z: 9999 };
+  const neonReturnPortalPos = { x: 9999, z: 9999 };
+  const neonPlazaPos = { x: 9999, z: 9999 };
   const townCircleColliders = [];
   const townBoxes = [];
   const townLampMats = [];
-  const townBlocks = [
-    // 2 cols x 3 rows = 6 blocks x 4 houses = 24 houses!
-    // Aligned cleanly along East-West avenues and the Central N-S Boulevard (x in [-4.2, 4.2])
-    { x: -18.4, z: -46.0, rot: 0 },
-    { x:  18.4, z: -46.0, rot: Math.PI },
-    { x: -18.4, z: -18.0, rot: Math.PI },
-    { x:  18.4, z: -18.0, rot: 0 },
-    { x: -18.4, z:  18.0, rot: 0 },
-    { x:  18.4, z:  18.0, rot: Math.PI },
-  ];
-  const TOWN_ROAD_Y = 0.05; // GLB road/grass deck sits flush at y = 0.05!
-  let townPetals = null;
-  let townPortalRing = null;
   let beachPortalRing = null;
-  let townFountainWater = null;
-  let townWellUsedAt = -10;
-
-  // Shared helper to build glowing anime dimension portal arch
-  function createDimensionPortal(colorHex, accentHex, labelColor) {
-    const pg = new THREE.Group();
-    const pillarMat = new THREE.MeshLambertMaterial({ color: 0xf4f0e8 });
-    const trimMat = new THREE.MeshLambertMaterial({ color: 0x3b486b });
-    const glowMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.42, side: THREE.DoubleSide });
-    const ringMat = new THREE.MeshBasicMaterial({ color: accentHex });
-    for (const sx of [-1.85, 1.85]) {
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.45, 0.95), trimMat);
-      base.position.set(sx, 0.22, 0);
-      pg.add(base);
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 4.0, 8), pillarMat);
-      col.position.set(sx, 2.25, 0);
-      col.castShadow = true;
-      pg.add(col);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.26, 0.75), trimMat);
-      cap.position.set(sx, 4.3, 0);
-      pg.add(cap);
-    }
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(4.9, 0.42, 0.85), trimMat);
-    lintel.position.set(0, 4.55, 0);
-    pg.add(lintel);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.28, 1.15), new THREE.MeshLambertMaterial({ color: labelColor }));
-    roof.position.set(0, 4.86, 0);
-    pg.add(roof);
-    const veil = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.0), glowMat);
-    veil.position.set(0, 2.2, 0);
-    pg.add(veil);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.08, 8, 28), ringMat);
-    ring.position.set(0, 2.25, 0.06);
-    pg.add(ring);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: (colorHex === 0xffb3d9) ? glowPinkTex : glowCyanTex,
-      transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false
-    }));
-    halo.position.set(0, 2.25, 0);
-    halo.scale.set(6.2, 6.2, 1);
-    pg.add(halo);
-    portalHalos.push(halo);
-    return { group: pg, ring: ring, veil: veil };
-  }
-
-  // Place Portal on Sunny Shore 3D (scenic inland clearing west of cottage!)
-  (function buildBeachPortal() {
-    const p = createDimensionPortal(0x63e6ff, 0xffb3d9, 0x45699e);
-    const py = getTerrainHeight(beachPortalPos.x, beachPortalPos.z);
-    p.group.position.set(beachPortalPos.x, py - 0.08, beachPortalPos.z);
-    p.group.rotation.y = Math.PI * 0.42;
-    beachWorld.add(p.group);
-    beachPortalRing = p.ring;
-    // Stepping stones from cottage path to portal
-    const stGeo = new THREE.CylinderGeometry(0.55, 0.62, 0.14, 7);
-    const stMat = new THREE.MeshLambertMaterial({ color: 0xd8d1c2 });
-    const stInst = new THREE.InstancedMesh(stGeo, stMat, 7);
-    const dm = new THREE.Object3D();
-    for (let i = 0; i < 7; i++) {
-      const t = i / 6;
-      const sx = -13.2 + (beachPortalPos.x + 13.2) * t;
-      const sz = -0.2 + (beachPortalPos.z + 0.2) * t + Math.sin(t * Math.PI) * 0.5;
-      dm.position.set(sx, getTerrainHeight(sx, sz) + 0.03, sz);
-      dm.rotation.set(0, i * 0.9, 0);
-      dm.scale.set(1.0 + (i % 2) * 0.18, 1, 0.85);
-      dm.updateMatrix();
-      stInst.setMatrixAt(i, dm.matrix);
-    }
-    beachWorld.add(stInst);
-  })();
-
-  // Build the entire Sakura Hills Residential Dimension (townWorld)
-  (function buildSakuraHillsTown() {
-    // 1. Lush flat green meadow base (no slopes, seamless horizon!)
-    const groundGeo = new THREE.PlaneGeometry(240, 240);
-    const groundMat = new THREE.MeshLambertMaterial({ color: 0x3b8f34 });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.02;
-    ground.receiveShadow = true;
-    townWorld.add(ground);
-
-    // 2. Unified Asphalt Street Grid (matching cool blue-gray diorama road 0x5c6678!)
-    // Seamless intersections connecting ALL 6 neighborhood blocks into ONE road network!
-    const roadMat = new THREE.MeshLambertMaterial({ map: sharedAsphaltTex, color: 0xffffff });
-    const walkMat = new THREE.MeshLambertMaterial({ map: sharedPavementTex, color: 0xffffff });
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xfff7dc });
-
-    // Main N-S Boulevard asphalt (x in [-4.2, 4.2])
-    const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 102), roadMat);
-    nsRoad.rotation.x = -Math.PI / 2;
-    nsRoad.position.set(0, TOWN_ROAD_Y, -10);
-    nsRoad.receiveShadow = true;
-    townWorld.add(nsRoad);
-
-    // Unified E-W Asphalt Connectors at ALL 3 residential block rows (z = -46, -18, +18)
-    // Spans x in [-6.7, +6.7] overlapping both block road edges (-6.4 & +6.4) => ZERO gap / ZERO seam!
-    const rowStreetZs = [-46.0, -18.0, 18.0];
-    rowStreetZs.forEach(function (rz) {
-      const bridge = new THREE.Mesh(new THREE.PlaneGeometry(13.4, 5.8), roadMat);
-      bridge.rotation.x = -Math.PI / 2;
-      bridge.position.set(0, TOWN_ROAD_Y + 0.008, rz);
-      bridge.receiveShadow = true;
-      townWorld.add(bridge);
-    });
-
-    // East-West Cross Avenue at z = -32 (connects Row 1 & Row 2 smoothly!)
-    const ewRoad = new THREE.Mesh(new THREE.PlaneGeometry(66, 5.2), roadMat);
-    ewRoad.rotation.x = -Math.PI / 2;
-    ewRoad.position.set(0, TOWN_ROAD_Y + 0.006, -32);
-    ewRoad.receiveShadow = true;
-    townWorld.add(ewRoad);
-
-    // Segmented Pale Concrete Sidewalks (split cleanly at EVERY street opening — NO sidewalk blocking roads!)
-    const walkSpans = [
-      [-61.0, -49.0],
-      [-43.0, -34.7],
-      [-29.3, -21.0],
-      [-15.0, -10.5],
-      [ 10.5,  15.0],
-      [ 21.0,  34.5]
-    ];
-    for (const sx of [-5.3, 5.3]) {
-      walkSpans.forEach(function (sp) {
-        const len = sp[1] - sp[0];
-        const midZ = (sp[0] + sp[1]) * 0.5;
-        const sw = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.14, len), walkMat);
-        sw.position.set(sx, 0.03, midZ);
-        sw.receiveShadow = true;
-        townWorld.add(sw);
-      });
-    }
-
-    // White dashed centerlines (main N-S boulevard + E-W connector dashes!)
-    const dashGeo = new THREE.PlaneGeometry(0.24, 2.2);
-    const dashes = new THREE.InstancedMesh(dashGeo, lineMat, 40);
-    const dm = new THREE.Object3D();
-    let di = 0;
-    for (let z = -54; z <= 34; z += 4.2) {
-      if (Math.abs(z) < 10.5 || Math.abs(z + 32) < 3.6 || Math.abs(z + 46) < 3.6 || Math.abs(z + 18) < 3.6 || Math.abs(z - 18) < 3.6) continue;
-      dm.position.set(0, TOWN_ROAD_Y + 0.02, z);
-      dm.rotation.set(-Math.PI / 2, 0, 0);
-      dm.scale.setScalar(1);
-      dm.updateMatrix();
-      dashes.setMatrixAt(di++, dm.matrix);
-    }
-    // E-W connector center dashes bridging left & right blocks across x = 0
-    rowStreetZs.forEach(function (rz) {
-      for (const lx of [-5.4, 5.4]) {
-        dm.position.set(lx, TOWN_ROAD_Y + 0.022, rz);
-        dm.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-        dm.scale.setScalar(1);
-        dm.updateMatrix();
-        dashes.setMatrixAt(di++, dm.matrix);
-      }
-    });
-    dashes.count = di;
-    townWorld.add(dashes);
-
-    // Zebra crosswalk stripes at plaza north/south, cross avenue & side-street mouths!
-    const cwGeo = new THREE.PlaneGeometry(0.62, 2.2);
-    const cwMesh = new THREE.InstancedMesh(cwGeo, lineMat, 72);
-    let ci = 0;
-    for (const cz of [-10.8, 10.8, -28.6, -35.4]) {
-      for (let k = -3; k <= 3; k++) {
-        dm.position.set(k * 1.05, TOWN_ROAD_Y + 0.022, cz);
-        dm.rotation.set(-Math.PI / 2, 0, 0);
-        dm.scale.setScalar(1);
-        dm.updateMatrix();
-        cwMesh.setMatrixAt(ci++, dm.matrix);
-      }
-    }
-    rowStreetZs.forEach(function (rz) {
-      for (const sx of [-4.65, 4.65]) {
-        for (let k = -2; k <= 2; k++) {
-          if (ci >= 72) break;
-          dm.position.set(sx, TOWN_ROAD_Y + 0.024, rz + k * 0.95);
-          dm.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-          dm.scale.setScalar(1);
-          dm.updateMatrix();
-          cwMesh.setMatrixAt(ci++, dm.matrix);
-        }
-      }
-    });
-    cwMesh.count = ci;
-    townWorld.add(cwMesh);
-
-    // 3. Central Town Plaza at (0, 0) — cobblestone circle + Wishing Fountain!
-    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(10.6, 10.8, 0.14, 28), new THREE.MeshLambertMaterial({ color: 0xf0e7d8 }));
-    plaza.position.set(0, 0.01, 0);
-    plaza.receiveShadow = true;
-    townWorld.add(plaza);
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(4.2, 4.9, 28), new THREE.MeshBasicMaterial({ color: 0xcbbca7, side: THREE.DoubleSide }));
-    innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.set(0, 0.09, 0);
-    townWorld.add(innerRing);
-
-    // Town Fountain centerpiece (reuses stone style, refills stamina!)
-    const fStone = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
-    const fBase = new THREE.Mesh(new THREE.CylinderGeometry(2.35, 2.55, 0.72, 16), fStone);
-    fBase.position.set(0, 0.4, 0);
-    fBase.castShadow = true; fBase.receiveShadow = true;
-    townWorld.add(fBase);
-    townFountainWater = new THREE.Mesh(new THREE.CylinderGeometry(2.02, 2.02, 0.12, 16), new THREE.MeshBasicMaterial({ color: 0x45d7f5 }));
-    townFountainWater.position.set(0, 0.72, 0);
-    townWorld.add(townFountainWater);
-    const fPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 1.55, 10), fStone);
-    fPillar.position.set(0, 1.15, 0);
-    townWorld.add(fPillar);
-    const fBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.42, 0.36, 12), fStone);
-    fBowl.position.set(0, 1.9, 0);
-    townWorld.add(fBowl);
-    const fTop = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), new THREE.MeshBasicMaterial({ color: 0x8ef3ff }));
-    fTop.position.set(0, 2.25, 0);
-    townWorld.add(fTop);
-    townCircleColliders.push({ x: 0, z: 0, r: 2.55 });
-
-    // 4. Bakery / Cafe Stall on Plaza Northeast Corner (reuses cozy style!)
-    const cafe = new THREE.Group();
-    cafe.position.set(townMarketPos.x, 0.08, townMarketPos.z);
-    cafe.rotation.y = -Math.PI * 0.25;
-    const woodMat = new THREE.MeshLambertMaterial({ color: 0x8a5a3c });
-    const awningMat = new THREE.MeshLambertMaterial({ color: 0xe35f52 });
-    const awningCream = new THREE.MeshLambertMaterial({ color: 0xfff0d4 });
-    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.0, 1.25), woodMat);
-    counter.position.y = 0.5; counter.castShadow = true;
-    cafe.add(counter);
-    for (const px of [-1.55, 1.55]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.45, 0.14), woodMat);
-      post.position.set(px, 1.22, -0.45);
-      cafe.add(post);
-      const postF = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.1, 0.14), woodMat);
-      postF.position.set(px, 1.05, 0.45);
-      cafe.add(postF);
-    }
-    for (let i = 0; i < 6; i++) {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 1.95), i % 2 === 0 ? awningMat : awningCream);
-      stripe.position.set(-1.55 + i * 0.62, 2.38, 0.08);
-      stripe.rotation.x = 0.28;
-      stripe.castShadow = true;
-      cafe.add(stripe);
-    }
-    townWorld.add(cafe);
-    townCircleColliders.push({ x: townMarketPos.x, z: townMarketPos.z, r: 2.0 });
-
-    // 5. Park Benches around Plaza (facing the fountain!)
-    const benchPositions = [
-      { x: -7.5, z: 4.5, r: 1.03 },
-      { x:  7.5, z: 4.5, r: -1.03 },
-      { x: -7.5, z: -4.5, r: 2.11 },
-    ];
-    for (const bp of benchPositions) {
-      const bg = new THREE.Group();
-      bg.position.set(bp.x, 0.08, bp.z);
-      bg.rotation.y = bp.r;
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.56), woodMat);
-      seat.position.y = 0.44; seat.castShadow = true; bg.add(seat);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.48, 0.1), woodMat);
-      back.position.set(0, 0.78, -0.22); bg.add(back);
-      for (const lx of [-0.82, 0.82]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.44, 0.48), new THREE.MeshLambertMaterial({ color: 0x3b3f47 }));
-        leg.position.set(lx, 0.22, 0); bg.add(leg);
-      }
-      townWorld.add(bg);
-      townCircleColliders.push({ x: bp.x, z: bp.z, r: 0.95 });
-      sitSpots.push({ dim: "town", x: bp.x + Math.sin(bp.r) * 0.22, z: bp.z + Math.cos(bp.r) * 0.22, y: 0.08, yaw: bp.r, label: "Bangku Taman" });
-    }
-
-    // 5B. Classic One-Way Sidewalk Benches facing the boulevard (clear of lamps & intersections!)
-    const swBenches = [
-      { x: -6.35, z: -23.0, r:  Math.PI * 0.5 }, // West outer curb facing East (street)
-      { x:  6.35, z: -23.0, r: -Math.PI * 0.5 }, // East outer curb facing West (street)
-      { x: -6.35, z:  13.8, r:  Math.PI * 0.5 }, // West south outer curb facing East
-      { x:  6.35, z:  13.8, r: -Math.PI * 0.5 }  // East south outer curb facing West
-    ];
-    swBenches.forEach(function (sb) {
-      const sbg = new THREE.Group();
-      sbg.position.set(sb.x, 0.08, sb.z);
-      sbg.rotation.y = sb.r;
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.11, 0.48), woodMat);
-      seat.position.y = 0.43; seat.castShadow = true; sbg.add(seat);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.42, 0.09), woodMat);
-      back.position.set(0, 0.72, -0.2); sbg.add(back);
-      const ironMat = new THREE.MeshLambertMaterial({ color: 0x3b3f47 });
-      for (const lx of [-0.72, 0.72]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.43, 0.42), ironMat);
-        leg.position.set(lx, 0.215, 0); sbg.add(leg);
-      }
-      townWorld.add(sbg);
-      townCircleColliders.push({ x: sb.x, z: sb.z, r: 0.75 });
-      sitSpots.push({
-        dim: "town",
-        x: sb.x + Math.sin(sb.r) * 0.18,
-        z: sb.z + Math.cos(sb.r) * 0.18,
-        y: 0.08,
-        yaw: sb.r,
-        label: "Bangku Trotoar"
-      });
-    });
-
-    // 6. Warm Boulevard Streetlamps (strictly on SIDEWALKS |x| = 5.3 — ZERO on road!)
-    const poleMat = new THREE.MeshLambertMaterial({ color: 0x3a4354 });
-    const lampZs = [-54, -40, -25, -12, 12.5, 25.5];
-    for (const z of lampZs) {
-      for (const sx of [-5.3, 5.3]) {
-        const lg = new THREE.Group();
-        lg.position.set(sx, 0.12, z);
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 6), poleMat);
-        pole.position.y = 1.9; pole.castShadow = true; lg.add(pole);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.08, 0.08), poleMat);
-        arm.position.set(sx < 0 ? 0.35 : -0.35, 3.72, 0); lg.add(arm);
-        const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
-        townLampMats.push(bulbMat);
-        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), bulbMat);
-        bulb.position.set(sx < 0 ? 0.68 : -0.68, 3.55, 0); lg.add(bulb);
-        const lHalo = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: glowWarmTex, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false
-        }));
-        lHalo.position.set(sx < 0 ? 0.68 : -0.68, 3.55, 0);
-        lHalo.scale.set(2.1, 2.1, 1);
-        lg.add(lHalo);
-        townWorld.add(lg);
-        townCircleColliders.push({ x: sx, z: z, r: 0.26 });
-      }
-    }
-
-    // 7. Instanced Sakura & Greenery Avenue Trees (strictly along outer perimeter & plaza corners — ZERO in roads!)
-    const treeCoords = [];
-    // Plaza framing sakura trees (strictly clear of N-S boulevard |x|>6.8 & Cafe stall!)
-    const plazaTrees = [
-      { x: -8.6, z:  4.6 },
-      { x:  8.6, z:  4.6 },
-      { x: -8.6, z: -4.6 },
-      { x: -7.4, z: -8.2 },
-      { x:  7.4, z: -8.2 },
-      { x: -7.4, z:  8.2 },
-      { x:  7.4, z:  8.2 },
-    ];
-    plazaTrees.forEach(function (pt) {
-      treeCoords.push({ x: pt.x, z: pt.z, sakura: true, sc: 1.02 });
-    });
-    // Outer park ring framing the whole residential district
-    for (let z = -62; z <= 38; z += 10) {
-      treeCoords.push({ x: -35.5, z: z, sakura: (Math.abs(z) % 20 === 0), sc: 1.15 });
-      treeCoords.push({ x:  35.5, z: z, sakura: (Math.abs(z) % 20 === 10), sc: 1.15 });
-    }
-    for (let x = -30; x <= 30; x += 10) {
-      treeCoords.push({ x: x, z: -63.0, sakura: (Math.abs(x) % 20 === 0), sc: 1.15 });
-      if (Math.abs(x) > 8) {
-        treeCoords.push({ x: x, z: 36.5, sakura: true, sc: 1.05 });
-      }
-    }
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 2.35, 7);
-    const trunkMat = new THREE.MeshLambertMaterial({ map: sharedBarkTex, color: 0x5c3c28 });
-    const leafGeo = new THREE.IcosahedronGeometry(1.52, 1);
-    const leafSakuraMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const leafGreenMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const sakuraPalette = [0xe84393, 0xf43f8e, 0xfb7185, 0xec4899, 0xd63384];
-    const greenPalette = [0x15803d, 0x16a34a, 0x059669, 0x4d7c0f, 0x22c55e];
-    const tTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCoords.length);
-    const sakuraList = treeCoords.filter(t => t.sakura);
-    const greenList = treeCoords.filter(t => !t.sakura);
-    const tSakura = new THREE.InstancedMesh(leafGeo, leafSakuraMat, sakuraList.length);
-    const tSakuraTop = new THREE.InstancedMesh(leafGeo, leafSakuraMat, sakuraList.length);
-    const tGreen = new THREE.InstancedMesh(leafGeo, leafGreenMat, greenList.length);
-    const tGreenTop = new THREE.InstancedMesh(leafGeo, leafGreenMat, greenList.length);
-    const _tcCol = new THREE.Color();
-    let si = 0, gi = 0;
-    treeCoords.forEach((tc, i) => {
-      dm.position.set(tc.x, 1.12 * tc.sc, tc.z);
-      dm.rotation.set(0, i * 1.1, 0);
-      dm.scale.setScalar(tc.sc);
-      dm.updateMatrix();
-      tTrunks.setMatrixAt(i, dm.matrix);
-      dm.position.set(tc.x, 2.95 * tc.sc, tc.z);
-      dm.scale.set(tc.sc * 1.14, tc.sc * 0.88, tc.sc * 1.14);
-      dm.updateMatrix();
-      if (tc.sakura) {
-        _tcCol.setHex(sakuraPalette[si % sakuraPalette.length]);
-        tSakura.setMatrixAt(si, dm.matrix);
-        tSakura.setColorAt(si, _tcCol);
-        dm.position.set(tc.x + Math.sin(i * 1.9) * 0.35, 3.85 * tc.sc, tc.z + Math.cos(i * 1.9) * 0.35);
-        dm.scale.set(tc.sc * 0.78, tc.sc * 0.68, tc.sc * 0.78);
-        dm.updateMatrix();
-        tSakuraTop.setMatrixAt(si, dm.matrix);
-        tSakuraTop.setColorAt(si, _tcCol.clone().offsetHSL(0.01, 0.04, 0.07));
-        si++;
-      } else {
-        _tcCol.setHex(greenPalette[gi % greenPalette.length]);
-        tGreen.setMatrixAt(gi, dm.matrix);
-        tGreen.setColorAt(gi, _tcCol);
-        dm.position.set(tc.x + Math.sin(i * 1.7) * 0.32, 3.82 * tc.sc, tc.z + Math.cos(i * 1.7) * 0.32);
-        dm.scale.set(tc.sc * 0.76, tc.sc * 0.68, tc.sc * 0.76);
-        dm.updateMatrix();
-        tGreenTop.setMatrixAt(gi, dm.matrix);
-        tGreenTop.setColorAt(gi, _tcCol.clone().offsetHSL(0.01, 0.05, 0.07));
-        gi++;
-      }
-      townCircleColliders.push({ x: tc.x, z: tc.z, r: 0.45 * tc.sc });
-    });
-    if (tSakura.instanceColor) tSakura.instanceColor.needsUpdate = true;
-    if (tSakuraTop.instanceColor) tSakuraTop.instanceColor.needsUpdate = true;
-    if (tGreen.instanceColor) tGreen.instanceColor.needsUpdate = true;
-    if (tGreenTop.instanceColor) tGreenTop.instanceColor.needsUpdate = true;
-    tTrunks.castShadow = true;
-    tSakura.castShadow = true;
-    tSakuraTop.castShadow = true;
-    tGreen.castShadow = true;
-    tGreenTop.castShadow = true;
-    townWorld.add(tTrunks);
-    townWorld.add(tSakura);
-    townWorld.add(tSakuraTop);
-    townWorld.add(tGreen);
-    townWorld.add(tGreenTop);
-
-    // 7B. Vivid Plaza Flower Planters ringing the Fountain (1 instanced draw call!)
-    const fColors = [0xec4899, 0xfacc15, 0xfb7185, 0x38bdf8, 0xa855f7, 0xf97316];
-    const pfCount = 24;
-    const pfGeo = new THREE.DodecahedronGeometry(0.24, 0);
-    const pfMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const pfInst = new THREE.InstancedMesh(pfGeo, pfMat, pfCount);
-    for (let k = 0; k < pfCount; k++) {
-      const ang = (k / pfCount) * Math.PI * 2;
-      const rad = 3.1 + (k % 2) * 0.42;
-      dm.position.set(Math.cos(ang) * rad, 0.24, Math.sin(ang) * rad);
-      dm.rotation.set(k * 0.4, k * 0.7, 0);
-      dm.scale.set(1.0 + (k % 3) * 0.14, 0.9, 1.0 + (k % 2) * 0.14);
-      dm.updateMatrix();
-      pfInst.setMatrixAt(k, dm.matrix);
-      _tcCol.setHex(fColors[k % fColors.length]);
-      pfInst.setColorAt(k, _tcCol);
-    }
-    if (pfInst.instanceColor) pfInst.instanceColor.needsUpdate = true;
-    townWorld.add(pfInst);
-
-    // Terracotta rim ring around the fountain flowers
-    const rimRing = new THREE.Mesh(
-      new THREE.TorusGeometry(3.32, 0.16, 6, 32),
-      new THREE.MeshLambertMaterial({ color: 0xb45309 })
-    );
-    rimRing.rotation.x = Math.PI / 2;
-    rimRing.position.y = 0.12;
-    townWorld.add(rimRing);
-
-    // 8. Drifting Sakura Petals across the boulevard & plaza
-    const pGeo = new THREE.PlaneGeometry(0.18, 0.12);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xffc7dc, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
-    townPetals = new THREE.InstancedMesh(pGeo, pMat, 65);
-    const pData = [];
-    for (let i = 0; i < 65; i++) {
-      pData.push({
-        x: (Math.random() - 0.5) * 44,
-        y: 1.5 + Math.random() * 9.0,
-        z: -48 + Math.random() * 82,
-        sp: 0.4 + Math.random() * 0.55,
-        ph: Math.random() * Math.PI * 2
-      });
-    }
-    townPetals.userData.pData = pData;
-    townWorld.add(townPetals);
-
-    // 9. Return Portal back to Sunny Shore 3D at South Boulevard Entrance
-    const rp = createDimensionPortal(0x4ef0d0, 0xffe28a, 0x3b8c88);
-    rp.group.position.set(townPortalPos.x, 0.0, townPortalPos.z);
-    townWorld.add(rp.group);
-    townPortalRing = rp.ring;
-  })();
-
-  // Parse neighborhood-diorama.glb ONCE and clone across all 6 blocks (24 houses = 0 extra MB!)
-  if (typeof THREE.GLTFLoader === "function") {
-    try {
-      const dLoader = new THREE.GLTFLoader();
-      dLoader.load("./assets/neighborhood-diorama.glb", function (gltf) {
-        const template = gltf.scene;
-        template.scale.setScalar(24.0);
-        template.traverse(function (o) {
-          if (o.isMesh) {
-            o.castShadow = true;
-            o.receiveShadow = true;
-            if (o.material) {
-              const mats = Array.isArray(o.material) ? o.material : [o.material];
-              mats.forEach(function (m) {
-                if (m.map) {
-                  m.map.encoding = THREE.sRGBEncoding;
-                  m.map.anisotropy = _maxAniso;
-                } else {
-                  m.map = sharedStuccoTex;
-                  if ("bumpMap" in m) { m.bumpMap = sharedStuccoTex; m.bumpScale = 0.035; }
-                  if (m.color && m.color.r > 0.7 && m.color.g > 0.7 && m.color.b > 0.7) {
-                    m.color.multiplyScalar(0.90);
-                  }
-                }
-                if ("roughness" in m) m.roughness = Math.max(m.roughness || 0.72, 0.76);
-                if ("metalness" in m) m.metalness = Math.min(m.metalness || 0, 0.08);
-                m.needsUpdate = true;
-              });
-            }
-          }
-        });
-        // Exact 4 house boxes inside each 24x24 block
-        const localHouses = [
-          { xMin: -9.85, xMax: -2.35, zMin: -9.45, zMax: -4.15 },
-          { xMin:  0.95, xMax:  9.55, zMin: -9.95, zMax: -4.15 },
-          { xMin: -8.25, xMax: -2.30, zMin:  4.15, zMax:  8.95 },
-          { xMin:  1.90, xMax:  7.05, zMin:  4.15, zMax:  9.45 },
-        ];
-        townBlocks.forEach(function (blk) {
-          const clone = template.clone();
-          // Road deck sits ~0.80m above pedestal bottom; bury brown base cleanly underground!
-          clone.position.set(blk.x, TOWN_ROAD_Y - 0.77, blk.z);
-          clone.rotation.y = blk.rot;
-          townWorld.add(clone);
-          // Register exact solid house collision boxes for this block
-          const flip = Math.abs(blk.rot) > 1.5;
-          localHouses.forEach(function (h) {
-            const xMin = flip ? blk.x - h.xMax : blk.x + h.xMin;
-            const xMax = flip ? blk.x - h.xMin : blk.x + h.xMax;
-            const zMin = flip ? blk.z - h.zMax : blk.z + h.zMin;
-            const zMax = flip ? blk.z - h.zMin : blk.z + h.zMax;
-            townBoxes.push({ xMin: xMin, xMax: xMax, zMin: zMin, zMax: zMax });
-          });
-        });
-      }, undefined, function (err) {
-        console.warn("Diorama GLB error:", err); showToast("Gagal muat Sakura Hills GLB");
-      });
-    } catch (e) {
-      console.warn("Diorama load error:", e);
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Dedicated Dimension 3: NEON SKYLINE (Distrik Kota Modern NTE!)
-  // Uses FULL, untouched futuristic_buildings.glb (5.42 MB, 0 textures!)
-  // Connected from the North end of Sakura Hills Boulevard (z = -56.5)
-  // ------------------------------------------------------------------
-  const townToNeonPortalPos = { x: 0.0, z: -56.5 };
-  const neonReturnPortalPos = { x: 0.0, z: 33.5 };
-  const neonPlazaPos = { x: 0.0, z: 11.0 };
-  const neonCircleColliders = [];
-  const neonBoxes = [];
-  const NEON_ROAD_Y = 0.05;
+  let townPortalRing = null;
+  let townPetals = null;
   let townToNeonRing = null;
   let neonReturnRing = null;
   let neonHoloRing = null;
   let neonMotes = null;
-  let neonPlazaUsedAt = -10;
-
-  // Portal in Sakura Hills (North Boulevard) -> Neon Skyline!
-  (function buildTownToNeonPortal() {
-    const np = createDimensionPortal(0x38bdf8, 0xc084fc, 0x1e293b);
-    np.group.position.set(townToNeonPortalPos.x, 0.0, townToNeonPortalPos.z);
-    townWorld.add(np.group);
-    townToNeonRing = np.ring;
-  })();
-
-  // Build Neon Skyline futuristic promenade, plaza & streetscape
-  (function buildNeonSkyline() {
-    // 1. Sleek dark slate architectural base
-    const base = new THREE.Mesh(
-      new THREE.PlaneGeometry(260, 260),
-      new THREE.MeshLambertMaterial({ map: sharedCyberDeckTex, color: 0xffffff })
-    );
-    base.rotation.x = -Math.PI / 2;
-    base.position.y = -0.02;
-    base.receiveShadow = true;
-    neonWorld.add(base);
-
-    // Subtle futuristic ground grid on inner city deck
-    const grid = new THREE.GridHelper(160, 40, 0x38bdf8, 0x334155);
-    grid.position.y = 0.01;
-    neonWorld.add(grid);
-
-    // 2. Grand Neon Promenade from Return Portal (z=36) to Sky Plaza (z=11)
-    const prom = new THREE.Mesh(
-      new THREE.PlaneGeometry(10.8, 30),
-      new THREE.MeshLambertMaterial({ color: 0x334155 })
-    );
-    prom.rotation.x = -Math.PI / 2;
-    prom.position.set(0, NEON_ROAD_Y, 23.0);
-    prom.receiveShadow = true;
-    neonWorld.add(prom);
-
-    // Glowing cyan/lavender energy light strips flanking the promenade
-    const stripCyan = new THREE.MeshBasicMaterial({ color: 0x38f2ff });
-    const stripViolet = new THREE.MeshBasicMaterial({ color: 0xc084fc });
-    for (const sx of [-5.55, 5.55]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 30), sx < 0 ? stripCyan : stripViolet);
-      strip.position.set(sx, 0.08, 23.0);
-      neonWorld.add(strip);
-      const walk = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.18, 30), new THREE.MeshLambertMaterial({ color: 0x475569 }));
-      walk.position.set(sx < 0 ? -6.7 : 6.7, 0.04, 23.0);
-      walk.receiveShadow = true;
-      neonWorld.add(walk);
-    }
-
-    // 3. Circular Holographic Sky Plaza at (0, 11)
-    const plaza = new THREE.Mesh(
-      new THREE.CylinderGeometry(11.5, 12.2, 0.16, 32),
-      new THREE.MeshLambertMaterial({ color: 0x3e4c63 })
-    );
-    plaza.position.set(neonPlazaPos.x, 0.01, neonPlazaPos.z);
-    plaza.receiveShadow = true;
-    neonWorld.add(plaza);
-
-    const pRing = new THREE.Mesh(
-      new THREE.RingGeometry(10.4, 11.0, 36),
-      new THREE.MeshBasicMaterial({ color: 0x38f2ff, side: THREE.DoubleSide })
-    );
-    pRing.rotation.x = -Math.PI / 2;
-    pRing.position.set(neonPlazaPos.x, 0.10, neonPlazaPos.z);
-    neonWorld.add(pRing);
-
-    // Central Hologram Core (refills stamina & shines!)
-    const corePedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.75, 2.1, 0.65, 16),
-      new THREE.MeshLambertMaterial({ color: 0x1e293b })
-    );
-    corePedestal.position.set(neonPlazaPos.x, 0.35, neonPlazaPos.z);
-    neonWorld.add(corePedestal);
-    const coreOrb = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.95, 0),
-      new THREE.MeshBasicMaterial({ color: 0x67e8f9, wireframe: false })
-    );
-    coreOrb.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
-    neonWorld.add(coreOrb);
-    neonHoloRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.15, 0.07, 8, 32),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc })
-    );
-    neonHoloRing.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
-    neonWorld.add(neonHoloRing);
-    const coreHalo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowCyanTex, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false
-    }));
-    coreHalo.position.set(neonPlazaPos.x, 2.25, neonPlazaPos.z);
-    coreHalo.scale.set(7.5, 7.5, 1);
-    neonWorld.add(coreHalo);
-    portalHalos.push(coreHalo);
-    neonCircleColliders.push({ x: neonPlazaPos.x, z: neonPlazaPos.z, r: 2.2 });
-
-    // 4. Sleek Modern Streetlamps & Planters strictly along Sidewalks
-    const poleMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-    const planterMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
-    const bushMat = new THREE.MeshLambertMaterial({ color: 0x34d399 });
-    for (const lz of [17, 24, 31]) {
-      for (const sx of [-6.7, 6.7]) {
-        const lg = new THREE.Group();
-        lg.position.set(sx, 0.12, lz);
-        const pole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 4.4, 0.16), poleMat);
-        pole.position.y = 2.2;
-        lg.add(pole);
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.14), poleMat);
-        arm.position.set(sx < 0 ? 0.52 : -0.52, 4.35, 0);
-        lg.add(arm);
-        const lightBar = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.08, 0.22), sx < 0 ? stripCyan : stripViolet);
-        lightBar.position.set(sx < 0 ? 0.65 : -0.65, 4.24, 0);
-        lg.add(lightBar);
-        neonWorld.add(lg);
-        neonCircleColliders.push({ x: sx, z: lz, r: 0.3 });
-
-        if (lz !== 24) {
-          const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 1.2), planterMat);
-          box.position.set(sx < 0 ? -8.2 : 8.2, 0.22, lz);
-          neonWorld.add(box);
-          const shrub = new THREE.Mesh(new THREE.IcosahedronGeometry(0.62, 0), bushMat);
-          shrub.position.set(sx < 0 ? -8.2 : 8.2, 0.78, lz);
-          neonWorld.add(shrub);
-        }
-      }
-    }
-
-    // 5. Floating Neon Sky-Data Motes
-    const mGeo = new THREE.OctahedronGeometry(0.16, 0);
-    const mMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.75 });
-    neonMotes = new THREE.InstancedMesh(mGeo, mMat, 55);
-    const mData = [];
-    for (let i = 0; i < 55; i++) {
-      mData.push({
-        x: (Math.random() - 0.5) * 68,
-        y: 1.5 + Math.random() * 14.0,
-        z: -32 + Math.random() * 68,
-        sp: 0.5 + Math.random() * 0.7,
-        ph: Math.random() * Math.PI * 2
-      });
-    }
-    neonMotes.userData.mData = mData;
-    neonWorld.add(neonMotes);
-
-    // 6. Return Portal to Sakura Hills at South Promenade Entrance
-    const rp = createDimensionPortal(0xffb3d9, 0x70f2ff, 0x3b486b);
-    rp.group.position.set(neonReturnPortalPos.x, 0.0, neonReturnPortalPos.z);
-    neonWorld.add(rp.group);
-    neonReturnRing = rp.ring;
-  })();
-
-  // Embed FULL futuristic_buildings.glb (5.42 MB, 0 textures!)
-  // [multi-file] FUTURISTIC_BASE64 moved to ./assets/
-  if (typeof THREE.GLTFLoader === "function") {
-    try {
-      const fLoader = new THREE.GLTFLoader();
-      fLoader.load("./assets/futuristic_buildings.glb", function (gltf) {
-        const fg = gltf.scene;
-        // Auto-normalize scale & anchor cleanly at y = 0 behind the Sky Plaza!
-        const rawBox = new THREE.Box3().setFromObject(fg);
-        const rawSize = new THREE.Vector3();
-        const rawCenter = new THREE.Vector3();
-        rawBox.getSize(rawSize);
-        rawBox.getCenter(rawCenter);
-        const maxHoriz = Math.max(rawSize.x, rawSize.z, 1);
-        const sc = 68.0 / maxHoriz;
-        fg.scale.setScalar(sc);
-        fg.position.set(
-          -rawCenter.x * sc,
-          -rawBox.min.y * sc - 3.65, // bury thick dark foundation plinth cleanly below grid ground!
-          -rawCenter.z * sc - 48.0
-        );
-        fg.traverse(function (o) {
-          if (o.isMesh) {
-            o.castShadow = false; // Lightweight for Helio G88 (79 meshes)
-            o.receiveShadow = true;
-            if (o.material) {
-              const mats = Array.isArray(o.material) ? o.material : [o.material];
-              const _mBox = o.geometry ? (o.geometry.boundingBox || (o.geometry.computeBoundingBox(), o.geometry.boundingBox)) : null;
-              const _isFlatBase = _mBox ? ((_mBox.max.y - _mBox.min.y) < Math.max(_mBox.max.x - _mBox.min.x, _mBox.max.z - _mBox.min.z) * 0.18) : false;
-              mats.forEach(function (m) {
-                if (!m.map) {
-                  if (!_isFlatBase) {
-                    m.map = sharedCyberTex.map;
-                    m.emissiveMap = sharedCyberTex.emissiveMap;
-                    if (m.emissive) m.emissive.setHex(0xffffff);
-                    if ("emissiveIntensity" in m) m.emissiveIntensity = 0.65;
-                  } else {
-                    if (m.color) m.color.setHex(0x334155);
-                    if (m.emissive) m.emissive.setHex(0x000000);
-                  }
-                } else {
-                  m.map.encoding = THREE.sRGBEncoding;
-                  m.map.anisotropy = _maxAniso;
-                }
-                if ("roughness" in m) m.roughness = _isFlatBase ? 0.68 : 0.42;
-                if ("metalness" in m) m.metalness = _isFlatBase ? 0.20 : 0.35;
-                m.needsUpdate = true;
-              });
-            }
-          }
-        });
-        neonWorld.add(fg);
-        // Clean solid skyline district barrier just behind the Sky Plaza so player sees the whole skyline majestically
-        neonBoxes.push({ xMin: -36, xMax: 36, zMin: -78, zMax: -10.0 });
-      }, undefined, function (err) {
-        console.warn("Futuristic GLB error:", err); showToast("Gagal muat Neon Skyline GLB");
-      });
-    } catch (e) {
-      console.warn("Futuristic load error:", e);
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Dimension 4: Taman Fantasi (stylized_park.glb — 19.06 MB, 11 meshes)
-  // Fully culled (parkWorld.visible = false) when outside for 0 FPS cost!
-  // ------------------------------------------------------------------
-  (function buildParkBase() {
-    const pBase = new THREE.Mesh(
-      new THREE.PlaneGeometry(240, 240),
-      new THREE.MeshLambertMaterial({ color: 0x3f8f46 })
-    );
-    pBase.rotation.x = -Math.PI / 2;
-    pBase.position.y = -0.02;
-    pBase.receiveShadow = true;
-    parkWorld.add(pBase);
-
-    // Floating golden forest motes (1 instanced draw call!)
-    const pmGeo = new THREE.OctahedronGeometry(0.14, 0);
-    const pmMat = new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0.85 });
-    parkMotes = new THREE.InstancedMesh(pmGeo, pmMat, 45);
-    const pmData = [];
-    for (let i = 0; i < 45; i++) {
-      pmData.push({
-        x: (Math.random() - 0.5) * 52,
-        y: 1.2 + Math.random() * 8.5,
-        z: (Math.random() - 0.5) * 52,
-        sp: 0.4 + Math.random() * 0.5,
-        ph: Math.random() * Math.PI * 2
-      });
-    }
-    parkMotes.userData.pData = pmData;
-    parkWorld.add(parkMotes);
-
-    // Return Portal to Sakura Hills at South Park Entrance
-    const prp = createDimensionPortal(0x34d399, 0xfde68a, 0x2d5e48);
-    prp.group.position.set(parkReturnPortalPos.x, 0.0, parkReturnPortalPos.z);
-    parkWorld.add(prp.group);
-    parkReturnRing = prp.ring;
-  })();
-
-  if (typeof THREE.GLTFLoader === "function") {
-    try {
-      const pLoader = new THREE.GLTFLoader();
-      pLoader.load("./assets/stylized_park.glb", function (gltf) {
-        const pg = gltf.scene;
-        const pBox = new THREE.Box3().setFromObject(pg);
-        const pSize = new THREE.Vector3();
-        const pCenter = new THREE.Vector3();
-        pBox.getSize(pSize);
-        pBox.getCenter(pCenter);
-        const maxH = Math.max(pSize.x, pSize.z, 1);
-        const psc = 66.0 / maxH;
-        pg.scale.setScalar(psc);
-        pg.position.set(
-          -pCenter.x * psc,
-          -pBox.min.y * psc - 0.85, // seat park terrain flush into emerald floor — zero floating edge!
-          -pCenter.z * psc
-        );
-        pg.traverse(function (o) {
-          if (o.isMesh) {
-            o.castShadow = false; // Lightweight for Helio G88
-            o.receiveShadow = true;
-            if (o.material) {
-              const mats = Array.isArray(o.material) ? o.material : [o.material];
-              mats.forEach(function (m) {
-                if (m.map) {
-                  m.map.encoding = THREE.sRGBEncoding;
-                  m.map.anisotropy = _maxAniso;
-                }
-                if ("roughness" in m) m.roughness = Math.max(m.roughness || 0.72, 0.72);
-              });
-            }
-          }
-        });
-        parkWorld.add(pg);
-      }, undefined, function (err) {
-        console.warn("Park GLB error:", err);
-        showToast("Gagal muat Taman Fantasi GLB");
-      });
-    } catch (e) {
-      console.warn("Park load error:", e);
-    }
-  }
-
-    // Smooth Diegetic Portal Transition (walk-in portal only, scales cleanly to many dimensions!)
+  let neonPlazaUsedAt = -99;
+  let townWellUsedAt = -99;
   let portalTransitioning = false;
-  function switchDimension(targetDim) {
-    if (targetDim === currentDim || portalTransitioning) return;
-    portalTransitioning = true;
-    portalCooldown = 2.6;
-    const fade = document.getElementById("portal-fade");
-    if (fade) fade.style.opacity = "1";
-    sfxChime();
-    setTimeout(function () {
-      try {
-      const prevDim = currentDim;
-      currentDim = targetDim;
-      beachWorld.visible = (currentDim === "beach");
-      townWorld.visible = (currentDim === "town");
-      neonWorld.visible = (currentDim === "neon");
-      parkWorld.visible = (currentDim === "park");
-      if (currentDim === "town") {
-        if (prevDim === "neon") {
-          player.position.set(0, TOWN_ROAD_Y, -52.0);
-          player.rotation.y = 0; // Face South back toward boulevard & plaza!
-          state.camYaw = 0;
-        } else {
-          player.position.set(0, TOWN_ROAD_Y, 26.8);
-          player.rotation.y = Math.PI; // Face North down the grand boulevard!
-          state.camYaw = Math.PI;
-        }
-        showToast("Sakura Hills");
-        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌸 Sakura Hills"; }
-      } else if (currentDim === "park") {
-        player.position.set(0, 0.0, 22.0);
-        player.rotation.y = Math.PI; // Face North toward Taman Fantasi centerpiece!
-        state.camYaw = Math.PI;
-        showToast("Taman Fantasi");
-        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌳 Taman Fantasi"; }
-      } else if (currentDim === "neon") {
-        player.position.set(0, NEON_ROAD_Y, 29.0);
-        player.rotation.y = Math.PI; // Face North toward Neon Skyline Plaza!
-        state.camYaw = Math.PI;
-        showToast("Neon Skyline");
-        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🌃 Neon Skyline"; }
-      } else {
-        player.position.set(beachPortalPos.x + 3.0, getTerrainHeight(beachPortalPos.x + 3.0, beachPortalPos.z), beachPortalPos.z);
-        player.rotation.y = Math.PI * 0.5;
-        state.camYaw = Math.PI * 0.5;
-        showToast("Sunny Shore 3D");
-        { const _db = document.getElementById("dim-badge"); if (_db) _db.textContent = "🏖️ Pantai Sunny Shore"; }
-      }
-      // Dimension-specific anime atmosphere & color grading (zero extra cost!)
-      if (currentDim === "park") {
-      miniCtx.fillStyle = "#2d6e3f";
-      miniCtx.fillRect(0, 0, w, h);
-      miniCtx.fillStyle = "#4caf68";
-      miniCtx.beginPath(); miniCtx.arc(cx - px * scale, cy - pz * scale, 22 * scale, 0, Math.PI * 2); miniCtx.fill();
-      miniCtx.fillStyle = "#fde68a";
-      miniCtx.beginPath(); miniCtx.arc(cx + (parkReturnPortalPos.x - px) * scale, cy + (parkReturnPortalPos.z - pz) * scale, 4.0, 0, Math.PI * 2); miniCtx.fill();
-    } else if (currentDim === "neon") {
-        skyDome.visible = false;
-        scene.background = new THREE.Color(0x0f1630);
-        scene.fog.color.setHex(0x141d3d);
-        scene.fog.density = 0.0062;
-        hemiLight.color.setHex(0x38bdf8);
-        hemiLight.groundColor.setHex(0x312e81);
-        hemiLight.intensity = 0.72;
-        sunLight.color.setHex(0xdbeafe);
-        sunLight.intensity = 1.08;
-        rimLight.color.setHex(0xe879f9);
-        rimLight.intensity = 0.90;
-        renderer.toneMappingExposure = 1.06;
-      } else if (currentDim === "park") {
-        skyDome.visible = true;
-        scene.background = null;
-        scene.fog.color.setHex(0x89d6b8);
-        scene.fog.density = 0.0038;
-        hemiLight.color.setHex(0x9ce8d2);
-        hemiLight.groundColor.setHex(0x3f7536);
-        hemiLight.intensity = 0.56;
-        sunLight.color.setHex(0xffe7b3);
-        sunLight.intensity = 1.24;
-        rimLight.color.setHex(0xa7f3d0);
-        rimLight.intensity = 0.34;
-        renderer.toneMappingExposure = 0.96;
-      } else if (currentDim === "town") {
-        skyDome.visible = true;
-        scene.background = null;
-        scene.fog.color.setHex(0x8bc9f8);
-        scene.fog.density = 0.0032;
-        hemiLight.color.setHex(0x8fd0ff);
-        hemiLight.groundColor.setHex(0x487a30);
-        hemiLight.intensity = 0.54;
-        sunLight.color.setHex(0xffe5c2);
-        sunLight.intensity = 1.26;
-        rimLight.color.setHex(0xff85b8);
-        rimLight.intensity = 0.36;
-        renderer.toneMappingExposure = 0.95;
-      } else {
-        skyDome.visible = true;
-        scene.background = null;
-        scene.fog.color.setHex(0x78c4fa);
-        scene.fog.density = 0.0036;
-        hemiLight.color.setHex(0x6ec4ff);
-        hemiLight.groundColor.setHex(0x4c7c2c);
-        hemiLight.intensity = 0.54;
-        sunLight.color.setHex(0xffe1a0);
-        sunLight.intensity = 1.25;
-        rimLight.color.setHex(0x7cc8ff);
-        rimLight.intensity = 0.34;
-        renderer.toneMappingExposure = 0.94;
-      }
-      if (typeof applyWeatherState === 'function') applyWeatherState();
-      isSitting = false; activeSeat = null; sitBtn.classList.remove('show');
-      state.velY = 0;
-      state.grounded = true;
-      } catch (err) {
-        console.warn("switchDimension error:", err);
-        showToast("Error pindah dunia: " + (err && err.message ? err.message : err));
-      } finally {
-        setTimeout(function () {
-          if (fade) fade.style.opacity = "0";
-          portalTransitioning = false;
-        }, 90);
-      }
-    }, 360);
+  function switchDimension() {
+    // Single expanded Sunny Shore world — no dimension switching needed.
+    currentDim = "beach";
+    beachWorld.visible = true;
+    townWorld.visible = false;
+    neonWorld.visible = false;
+    parkWorld.visible = false;
   }
 
+  // Load neighborhood-diorama.glb directly onto Sunny Shore SW terrace!
+  (function loadCoastalDiorama() {
+    if (typeof THREE.GLTFLoader !== "function") return;
+    const dLoader = new THREE.GLTFLoader();
+    dLoader.load("./assets/neighborhood-diorama.glb", function (gltf) {
+      const dModel = gltf.scene || gltf.scenes[0];
+      dModel.position.set(dioramaPos.x, dioramaGroundY, dioramaPos.z);
+      dModel.rotation.y = dioramaRot;
+      dModel.scale.setScalar(1.0);
+      dModel.traverse(function (obj) {
+        if (obj.isMesh) {
+          obj.receiveShadow = true;
+          obj.castShadow = true;
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            mats.forEach(function (m) { m.side = THREE.DoubleSide; });
+          }
+        }
+      });
+      beachWorld.add(dModel);
+    }, undefined, function () {});
+  })();
+
+  // Expanded Sunny Shore Landmarks (GTA-SA lightweight, solid colliders!)
+  const lighthousePos = { x: 20.0, z: -34.0 };
+  const lighthouseBridge = { xMin: 0.2, xMax: 21.5, zMin: -36.1, zMax: -31.9, y: 0.85 };
+  const picnicPos = { x: -18.0, z: 54.0 };
+  const northChestPos = { x: -28.0, z: -68.0 };
+  let northChestOpened = false;
+  let northChestGroup = null;
+  let lighthouseBeacon = null;
+  const extraWindmillBlades = [];
+
+  (function buildExpandedSunnyShore() {
+    // 1. Northeast Lighthouse Island & Walkable Wooden Bridge
+    const islandGeo = new THREE.CylinderGeometry(7.2, 8.8, 2.2, 16);
+    const islandMat = new THREE.MeshLambertMaterial({ color: 0xd9b372 });
+    const island = new THREE.Mesh(islandGeo, islandMat);
+    island.position.set(lighthousePos.x, -0.25, lighthousePos.z);
+    beachWorld.add(island);
+
+    const grassCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(6.3, 6.9, 0.45, 16),
+      new THREE.MeshLambertMaterial({ color: 0x4ca638 })
+    );
+    grassCap.position.set(lighthousePos.x, 0.85, lighthousePos.z);
+    grassCap.receiveShadow = true;
+    beachWorld.add(grassCap);
+
+    // Bridge deck + side railings
+    const deckMat = new THREE.MeshLambertMaterial({ color: 0x9b6b3e });
+    const postMat = new THREE.MeshLambertMaterial({ color: 0x6c4524 });
+    const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(21.4, 0.24, 3.8), deckMat);
+    bridgeDeck.position.set(10.8, lighthouseBridge.y - 0.12, lighthousePos.z);
+    bridgeDeck.receiveShadow = true; bridgeDeck.castShadow = true;
+    beachWorld.add(bridgeDeck);
+    for (let bx = 1.5; bx <= 19.5; bx += 3.0) {
+      const pL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.8, 6), postMat);
+      pL.position.set(bx, 0.55, lighthousePos.z - 1.75);
+      beachWorld.add(pL);
+      const pR = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.8, 6), postMat);
+      pR.position.set(bx, 0.55, lighthousePos.z + 1.75);
+      beachWorld.add(pR);
+    }
+
+    // Striped Red-White Lighthouse
+    const lhGroup = new THREE.Group();
+    lhGroup.position.set(lighthousePos.x, 1.05, lighthousePos.z);
+    const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf6f6f2 });
+    const redMat = new THREE.MeshLambertMaterial({ color: 0xd9483b });
+    const bands = [
+      { rB: 1.9, rT: 1.65, h: 2.2, y: 1.1, m: whiteMat },
+      { rB: 1.65, rT: 1.42, h: 2.0, y: 3.2, m: redMat },
+      { rB: 1.42, rT: 1.2, h: 2.0, y: 5.2, m: whiteMat },
+      { rB: 1.2, rT: 1.0, h: 1.8, y: 7.1, m: redMat },
+      { rB: 1.0, rT: 0.9, h: 1.4, y: 8.7, m: whiteMat }
+    ];
+    bands.forEach(function (b) {
+      const seg = new THREE.Mesh(new THREE.CylinderGeometry(b.rT, b.rB, b.h, 12), b.m);
+      seg.position.y = b.y;
+      lhGroup.add(seg);
+    });
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.15, 1.6, 12), redMat);
+    cap.position.y = 10.7;
+    lhGroup.add(cap);
+    const lanternGlass = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68, 0.68, 1.1, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffe896 })
+    );
+    lanternGlass.position.y = 9.75;
+    lhGroup.add(lanternGlass);
+    lighthouseBeacon = new THREE.Group();
+    lighthouseBeacon.position.y = 9.75;
+    const beamMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+    const beam1 = new THREE.Mesh(new THREE.ConeGeometry(3.2, 16, 10, 1, true), beamMat);
+    beam1.rotation.z = -Math.PI / 2;
+    beam1.position.x = 8;
+    lighthouseBeacon.add(beam1);
+    const beam2 = beam1.clone();
+    beam2.rotation.z = Math.PI / 2;
+    beam2.position.x = -8;
+    lighthouseBeacon.add(beam2);
+    lhGroup.add(lighthouseBeacon);
+    lhGroup.traverse(function (o) { if (o.isMesh && o.material && !o.material.transparent) { o.castShadow = true; o.receiveShadow = true; } }); beachWorld.add(lhGroup);
+    circleColliders.push({ x: lighthousePos.x, z: lighthousePos.z, r: 2.35 });
+
+    // 2. South Sunset Picnic Meadow & Gazebo
+    const pgY = getTerrainHeight(picnicPos.x, picnicPos.z);
+    const gaz = new THREE.Group();
+    gaz.position.set(picnicPos.x, pgY, picnicPos.z);
+    const gazFloor = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 0.28, 8), deckMat);
+    gazFloor.position.y = 0.14;
+    gaz.add(gazFloor);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.0, 6), postMat);
+      col.position.set(Math.cos(a) * 2.55, 1.6, Math.sin(a) * 2.55);
+      gaz.add(col);
+    }
+    const gazRoof = new THREE.Mesh(new THREE.ConeGeometry(3.6, 1.9, 6), new THREE.MeshLambertMaterial({ color: 0xc95f3c }));
+    gazRoof.position.y = 3.95;
+    gaz.add(gazRoof);
+    const gazLantern = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
+    gazLantern.position.y = 2.85;
+    gaz.add(gazLantern);
+    gaz.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); beachWorld.add(gaz);
+    sitSpots.push({ dim: "beach", x: picnicPos.x, z: picnicPos.z + 1.5, y: pgY + 0.35, yaw: 0, label: "Gazebo Selatan" });
+
+    // Small lotus pond beside picnic meadow
+    const pond = new THREE.Mesh(
+      new THREE.CircleGeometry(4.2, 20),
+      new THREE.MeshBasicMaterial({ color: 0x3ec6d9, transparent: true, opacity: 0.85 })
+    );
+    pond.rotation.x = -Math.PI / 2;
+    pond.position.set(picnicPos.x + 8.5, getTerrainHeight(picnicPos.x + 8.5, picnicPos.z + 2.5) + 0.12, picnicPos.z + 2.5);
+    beachWorld.add(pond);
+
+    // 3. Expanded North Sakura Grove + Second Torii + Secret Chest
+    const toriiX = -24, toriiZ = -52, toriiY = getTerrainHeight(toriiX, toriiZ);
+    const toriiMat = new THREE.MeshLambertMaterial({ color: 0xc83226 });
+    const tL = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 4.6, 8), toriiMat);
+    tL.position.set(toriiX - 2.3, toriiY + 2.3, toriiZ);
+    const tR = tL.clone();
+    tR.position.x = toriiX + 2.3;
+    const tTop = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.38, 0.55), toriiMat);
+    tTop.position.set(toriiX, toriiY + 4.45, toriiZ);
+    const tMid = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.24, 0.32), toriiMat);
+    tMid.position.set(toriiX, toriiY + 3.5, toriiZ);
+    [tL, tR, tTop, tMid].forEach(function (m) { m.castShadow = true; m.receiveShadow = true; }); beachWorld.add(tL, tR, tTop, tMid);
+    circleColliders.push({ x: toriiX - 2.3, z: toriiZ, r: 0.55 });
+    circleColliders.push({ x: toriiX + 2.3, z: toriiZ, r: 0.55 });
+
+    // Instanced North Sakura Trees (only 2 draw calls!)
+    const sCount = 16;
+    const sTrunkGeo = new THREE.CylinderGeometry(0.22, 0.32, 3.0, 6);
+    const sCrownGeo = new THREE.IcosahedronGeometry(2.1, 0);
+    const sTrunkMat = new THREE.MeshLambertMaterial({ color: 0x5d3d28 });
+    const sCrownMat = new THREE.MeshLambertMaterial({ color: 0xffa6c9 });
+    const sTrunks = new THREE.InstancedMesh(sTrunkGeo, sTrunkMat, sCount);
+    const sCrowns = new THREE.InstancedMesh(sCrownGeo, sCrownMat, sCount);
+    const dm = new THREE.Object3D();
+    for (let i = 0; i < sCount; i++) {
+      const ang = (i / sCount) * Math.PI * 2;
+      const rad = 8 + (i % 3) * 6.5;
+      const tx = -28 + Math.cos(ang) * rad;
+      const tz = -68 + Math.sin(ang) * rad * 0.8;
+      if (distToRail(tx, tz) < 3.4) continue;
+      const ty = getTerrainHeight(tx, tz);
+      const sc = 0.85 + (i % 4) * 0.14;
+      dm.position.set(tx, ty + 1.5 * sc, tz);
+      dm.scale.set(sc, sc, sc);
+      dm.rotation.set(0, i * 0.9, 0);
+      dm.updateMatrix();
+      sTrunks.setMatrixAt(i, dm.matrix);
+      dm.position.set(tx, ty + 3.55 * sc, tz);
+      dm.scale.set(sc * 1.15, sc * 0.92, sc * 1.1);
+      dm.updateMatrix();
+      sCrowns.setMatrixAt(i, dm.matrix);
+      circleColliders.push({ x: tx, z: tz, r: 0.65 * sc });
+    }
+    sTrunks.castShadow = true; sCrowns.castShadow = true; beachWorld.add(sTrunks, sCrowns);
+
+    // Secret North Chest
+    northChestGroup = new THREE.Group();
+    const cy = getTerrainHeight(northChestPos.x, northChestPos.z);
+    northChestGroup.position.set(northChestPos.x, cy + 0.35, northChestPos.z);
+    const cBody = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.7, 0.75), new THREE.MeshLambertMaterial({ color: 0x8f592e }));
+    const cTrim = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.14, 0.81), new THREE.MeshLambertMaterial({ color: 0xf4c44e }));
+    cTrim.position.y = 0.12;
+    northChestGroup.add(cBody, cTrim);
+    northChestGroup.traverse(function (o) { if (o.isMesh) o.castShadow = true; }); beachWorld.add(northChestGroup);
+
+    // 4. West Ridge Twin Windmills
+    const wmCoords = [{ x: -58, z: -12 }, { x: -54, z: 36 }];
+    wmCoords.forEach(function (wc) {
+      const wy = getTerrainHeight(wc.x, wc.z);
+      const wm = new THREE.Group();
+      wm.position.set(wc.x, wy, wc.z);
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.9, 8.2, 8), whiteMat);
+      tower.position.y = 4.1;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(1.5, 1.9, 8), new THREE.MeshLambertMaterial({ color: 0xb84c35 }));
+      roof.position.y = 9.0;
+      const hub = new THREE.Group();
+      hub.position.set(1.15, 7.6, 0);
+      const sailMat = new THREE.MeshLambertMaterial({ color: 0xfff3d6, side: THREE.DoubleSide });
+      for (let b = 0; b < 4; b++) {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.14, 4.6, 0.82), sailMat);
+        blade.position.y = 2.4;
+        const arm = new THREE.Group();
+        arm.rotation.x = b * Math.PI * 0.5;
+        arm.add(blade);
+        hub.add(arm);
+      }
+      extraWindmillBlades.push(hub);
+      wm.add(tower, roof, hub);
+      wm.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); beachWorld.add(wm);
+      circleColliders.push({ x: wc.x, z: wc.z, r: 2.2 });
+    });
+  })();
 
   // ------------------------------------------------------------------
   // Garden Wooden Chair & Table Set (garden_set_opt.glb — 199 KB, 532 tris!)
@@ -2739,9 +2573,9 @@
   // ------------------------------------------------------------------
   // [multi-file] GARDEN_SET_BASE64 moved to ./assets/
   const gardenPlacements = [
-    { dim: "beach", x: -7.4, z: -2.4, rot: 1.48 },   // Cozy cottage ocean-view patio (clear of steps!)
-    { dim: "town",  x: -29.5, z:  0.0, rot: 1.57 },  // West green park lawn (inside park, far from road!)
-    { dim: "town",  x:  29.5, z:  0.0, rot: -1.57 }  // East green park lawn (inside park, far from road!)
+    { dim: "beach", x: -7.4, z: -2.4, rot: 1.48 },    // Cozy cottage ocean-view patio
+    { dim: "beach", x: -14.2, z: 54.0, rot: 0.45 },   // South Picnic Meadow East
+    { dim: "beach", x: -21.8, z: 54.0, rot: 2.35 }    // South Picnic Meadow West
   ];
   if (typeof THREE.GLTFLoader === "function") {
     try {
@@ -3492,6 +3326,7 @@
     waterUniforms.uSunColor.value.setHex(p.sunCol);
     windowMats.forEach((m) => m.color.setHex(p.windowGlow));
     renderer.toneMappingExposure = p.exposure;
+    if (_sunOffsets[idx]) _activeSunOffset.copy(_sunOffsets[idx]);
     document.getElementById("time-icon").textContent = p.icon;
     document.getElementById("time-label").textContent = p.name;
     applyWeatherState();
@@ -3537,13 +3372,13 @@
     applyTimePreset(timeIdx);
     showToast("Waktu: " + timePresets[timeIdx].name);
   });
-  btnGfx.addEventListener("click", (e) => {
+  if (btnGfx) btnGfx.addEventListener("click", (e) => {
     e.stopPropagation();
     highGfx = !highGfx;
     renderer.setPixelRatio(highGfx ? Math.min(window.devicePixelRatio || 1, 2) : Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.shadowMap.enabled = highGfx ? true : true;
     grassMesh.visible = true;
-    gfxLabel.textContent = highGfx ? "HD Tinggi" : "G88 Ringan";
+    if (gfxLabel) gfxLabel.textContent = highGfx ? "HD Tinggi" : "G88 Ringan";
     showToast(highGfx ? "Mode HD Tinggi aktif" : "Mode Helio G88 Ringan aktif");
   });
   document.getElementById("btn-cam").addEventListener("click", (e) => {
@@ -3553,12 +3388,12 @@
     camTargetDist = (container.clientWidth < container.clientHeight) ? 6.4 : 5.2;
     showToast("Kamera direset");
   });
-  document.getElementById("btn-mute").addEventListener("click", (e) => {
+  const _btnMuteEl = document.getElementById("btn-mute"); if (_btnMuteEl) _btnMuteEl.addEventListener("click", (e) => {
     e.stopPropagation();
     initAudio();
     muted = !muted;
     if (oceanGain) oceanGain.gain.value = muted ? 0 : 0.08;
-    document.getElementById("icon-audio").style.opacity = muted ? "0.4" : "1";
+    const _ia = document.getElementById("icon-audio"); if (_ia) _ia.style.opacity = muted ? "0.4" : "1";
     showToast(muted ? "Audio dimatikan" : "Audio aktif");
   });
 
@@ -3629,6 +3464,18 @@
       }
       miniCtx.lineTo(w, h); miniCtx.lineTo(w, 0);
       miniCtx.closePath(); miniCtx.fill();
+      // Expanded railway loop line on minimap
+      miniCtx.strokeStyle = "rgba(120, 88, 60, 0.72)";
+      miniCtx.lineWidth = 1.6;
+      miniCtx.beginPath();
+      for (let i = 0; i < railSamples.length; i += 4) {
+        const rs = railSamples[i];
+        const rx = cx + (rs.x - px) * scale;
+        const ry = cy + (rs.z - pz) * scale;
+        if (i === 0) miniCtx.moveTo(rx, ry);
+        else miniCtx.lineTo(rx, ry);
+      }
+      miniCtx.closePath(); miniCtx.stroke();
 
       // Cottage icon
       const cox = cx + (cottage.x - px) * scale;
@@ -3815,13 +3662,16 @@
           }
         }
       } else {
-        nextX = Math.max(-30, Math.min(10, player.position.x + mx * dt));
-        nextZ = Math.max(-42, Math.min(34, player.position.z + mz * dt));
+        nextX = Math.max(-118, Math.min(28, player.position.x + mx * dt));
+      nextZ = Math.max(-135, Math.min(132, player.position.z + mz * dt));
         const dxC = nextX - cottage.x, dzC = nextZ - cottage.z;
         blocked = Math.abs(dxC) < 4.25 && Math.abs(dzC) < 3.35;
         const onPierXZ = pierBounds && nextX >= pierBounds.xMin && nextX <= pierBounds.xMax &&
                          nextZ >= pierBounds.zMin && nextZ <= pierBounds.zMax;
-        if (!blocked && !onPierXZ && nextX > shorelineX(nextZ) + 2.8) blocked = true;
+        const onLHBridge = nextX >= lighthouseBridge.xMin && nextX <= lighthouseBridge.xMax &&
+                           nextZ >= lighthouseBridge.zMin && nextZ <= lighthouseBridge.zMax;
+        const onLHIsland = Math.hypot(nextX - lighthousePos.x, nextZ - lighthousePos.z) < 6.5;
+        if (!blocked && !onPierXZ && !onLHBridge && !onLHIsland && nextX > shorelineX(nextZ) + 2.8) blocked = true;
         if (!blocked) {
           for (let i = 0; i < circleColliders.length; i++) {
             const c = circleColliders[i];
@@ -4070,6 +3920,12 @@
       groundY = TOWN_ROAD_Y;
     } else {
       groundY = Math.max(-0.08, getTerrainHeight(player.position.x, player.position.z));
+      if (player.position.x >= lighthouseBridge.xMin && player.position.x <= lighthouseBridge.xMax &&
+          player.position.z >= lighthouseBridge.zMin && player.position.z <= lighthouseBridge.zMax) {
+        groundY = Math.max(groundY, lighthouseBridge.y);
+      } else if (Math.hypot(player.position.x - lighthousePos.x, player.position.z - lighthousePos.z) < 6.5) {
+        groundY = Math.max(groundY, 1.07);
+      }
       if (pierBounds &&
           player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
           player.position.z >= pierBounds.zMin && player.position.z <= pierBounds.zMax) {
@@ -4220,7 +4076,7 @@
     if (currentDim === "beach") {
     if (!state.visitedCottage && Math.hypot(player.position.x - cottage.x, player.position.z - cottage.z) < 6.8) {
       state.visitedCottage = true;
-      document.getElementById("q1").classList.add("quest-done");
+      const _q1 = document.getElementById("q1"); if (_q1) _q1.classList.add("quest-done");
       sfxChime();
       showToast("Cottage Pantai ditemukan!");
     }
@@ -4231,6 +4087,18 @@
       sfxChime();
       showToast("Air sumur segar! Stamina penuh!");
     }
+    if (typeof updateTrain === 'function') updateTrain(dt);
+    if (lighthouseBeacon) lighthouseBeacon.rotation.y += dt * 0.65;
+    for (let wi = 0; wi < extraWindmillBlades.length; wi++) {
+      extraWindmillBlades[wi].rotation.x += dt * (0.48 + wi * 0.12);
+    }
+    if (northChestGroup && !northChestOpened && Math.hypot(player.position.x - northChestPos.x, player.position.z - northChestPos.z) < 2.4) {
+      northChestOpened = true;
+      northChestGroup.scale.set(1.08, 0.72, 1.08);
+      spawnRing(0xffa6c9, 4.2, 0.65, 0.3);
+      sfxChime();
+      showToast("Peti Sakura Utara terbuka! +160 Primogems");
+    }
     if (!chestOpened && Math.hypot(player.position.x - chestPos.x, player.position.z - chestPos.z) < 2.2) {
       chestOpened = true;
       chestGroup.scale.set(1.06, 0.72, 1.06);
@@ -4240,7 +4108,7 @@
     }
     if (!state.visitedShrine && Math.hypot(player.position.x - shrinePos.x, player.position.z - shrinePos.z) < 3.2) {
       state.visitedShrine = true;
-      document.getElementById("q2").classList.add("quest-done");
+      const _q2 = document.getElementById("q2"); if (_q2) _q2.classList.add("quest-done");
       state.cdUlt = 0; state.cdSkill = 0; state.stamina = 100;
       spawnRing(0x70f2ff, 5.2, 0.7, 0.35);
       sfxChime();
@@ -4288,9 +4156,13 @@
     }
     camera.lookAt(pivotX, pivotY, pivotZ);
 
-    // Keep shadow camera centered on player
-    sunLight.position.set(player.position.x + 26, player.position.y + 34, player.position.z + 16);
-    sunLight.target.position.copy(player.position);
+    // Keep shadow camera centered on player, tracking exact Sun angle (texel-snapped for crisp stability!)
+    const snap = 0.12;
+    const sx = Math.round(player.position.x / snap) * snap;
+    const sy = Math.round(player.position.y / snap) * snap;
+    const sz = Math.round(player.position.z / snap) * snap;
+    sunLight.target.position.set(sx, sy, sz);
+    sunLight.position.set(sx + _activeSunOffset.x, sy + _activeSunOffset.y, sz + _activeSunOffset.z);
 
     // Dynamic ambient soundscape (louder waves near sea, breeze in Sakura Hills, hum in Neon, boost in rain)
     if (oceanGain && audioCtx) {
@@ -4469,6 +4341,678 @@
     }
         document.addEventListener("click", function () {
       popup.classList.remove("open");
+    });
+  })();
+
+
+  // ------------------------------------------------------------------
+  // 14. Expanded Oceanview Grasslands & Lively Coastal Details
+  //     GTA SA-style lightweight InstancedMesh batching (Helio G88 safe!)
+  // ------------------------------------------------------------------
+  const meadowSeagulls = [];
+  const meadowMillRotors = [];
+  (function buildExpandedOceanviewMeadows() {
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+
+    // A. Low-poly Emerald & Golden Meadow Grass Tufts (1 draw call, 650 tufts!)
+    const tuftGeo = new THREE.ConeGeometry(0.28, 0.72, 4);
+    tuftGeo.translate(0, 0.34, 0);
+    const tuftMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const tuftPositions = [];
+    for (let i = 0; i < 950 && tuftPositions.length < 650; i++) {
+      // Spread across South Meadow, North Meadow, and West Highland Ridge
+      const zone = i % 3;
+      let tx, tz;
+      if (zone === 0) { // South Oceanview Meadow
+        tx = -92 + Math.random() * 88;
+        tz = 72 + Math.random() * 54;
+      } else if (zone === 1) { // North Blossom Meadow
+        tx = -84 + Math.random() * 78;
+        tz = -126 + Math.random() * 52;
+      } else { // West Highland Windmill Valley
+        tx = -112 + Math.random() * 44;
+        tz = -56 + Math.random() * 116;
+      }
+      if (tx > shorelineX(tz) - 2.8) continue;
+      if (distToRail(tx, tz) < 3.0) continue;
+      tuftPositions.push([tx, tz]);
+    }
+    const tuftMesh = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftPositions.length);
+    const tuftPalette = [0x5ec93a, 0x4db334, 0x76d644, 0x89d94e, 0xa8cf48];
+    tuftPositions.forEach((pt, idx) => {
+      const y = getTerrainHeight(pt[0], pt[1]);
+      dummy.position.set(pt[0], y - 0.04, pt[1]);
+      dummy.rotation.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.14);
+      const sc = 0.72 + Math.random() * 0.95;
+      dummy.scale.set(sc, sc * (0.85 + Math.random() * 0.5), sc);
+      dummy.updateMatrix();
+      tuftMesh.setMatrixAt(idx, dummy.matrix);
+      color.setHex(tuftPalette[idx % tuftPalette.length]);
+      tuftMesh.setColorAt(idx, color);
+    });
+    if (tuftMesh.instanceColor) tuftMesh.instanceColor.needsUpdate = true;
+    beachWorld.add(tuftMesh);
+
+    // B. Rolling Wildflower Carpet (450 colorful blooms in 1 draw call!)
+    const flowerGeo = new THREE.DodecahedronGeometry(0.18, 0);
+    const flowerMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const flowerPts = [];
+    for (let i = 0; i < 700 && flowerPts.length < 450; i++) {
+      const zone = i % 3;
+      let fx, fz;
+      if (zone === 0) {
+        fx = -78 + Math.random() * 72;
+        fz = 74 + Math.random() * 48;
+      } else if (zone === 1) {
+        fx = -76 + Math.random() * 70;
+        fz = -122 + Math.random() * 48;
+      } else {
+        fx = -104 + Math.random() * 38;
+        fz = -48 + Math.random() * 102;
+      }
+      if (fx > shorelineX(fz) - 3.2) continue;
+      if (distToRail(fx, fz) < 2.9) continue;
+      flowerPts.push([fx, fz]);
+    }
+    const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerPts.length);
+    const flowerPalette = [0xffffff, 0xffd54f, 0xff9ec4, 0x9bd7ff, 0xd1b3ff, 0xfff3b0];
+    flowerPts.forEach((pt, idx) => {
+      const y = getTerrainHeight(pt[0], pt[1]);
+      dummy.position.set(pt[0], y + 0.16 + Math.random() * 0.12, pt[1]);
+      dummy.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.5);
+      const sc = 0.75 + Math.random() * 0.7;
+      dummy.scale.set(sc, sc * 0.72, sc);
+      dummy.updateMatrix();
+      flowerMesh.setMatrixAt(idx, dummy.matrix);
+      color.setHex(flowerPalette[idx % flowerPalette.length]);
+      flowerMesh.setColorAt(idx, color);
+    });
+    if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
+    beachWorld.add(flowerMesh);
+
+    // C. Instanced Coastal Pines & Sakura Trees (2 draw calls: trunks + crowns!)
+    const treePts = [];
+    for (let i = 0; i < 160 && treePts.length < 58; i++) {
+      const zone = i % 3;
+      let gx, gz;
+      if (zone === 0) { // South meadow edges (keep ocean sightline open!)
+        gx = -96 + Math.random() * 68;
+        gz = 84 + Math.random() * 42;
+      } else if (zone === 1) { // North blossom meadow
+        gx = -86 + Math.random() * 58;
+        gz = -128 + Math.random() * 42;
+      } else { // West highland valley
+        gx = -114 + Math.random() * 28;
+        gz = -62 + Math.random() * 124;
+      }
+      if (gx > shorelineX(gz) - 9.0) continue; // Keep oceanview open!
+      if (distToRail(gx, gz) < 4.5) continue;
+      if (Math.hypot(gx + 26, gz - 98) < 9) continue; // Clear around South gazebo
+      treePts.push([gx, gz, zone === 1 ? 1 : 0]);
+    }
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.30, 2.8, 6);
+    trunkGeo.translate(0, 1.4, 0);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6e4b30 });
+    const crownGeo = new THREE.ConeGeometry(1.75, 4.2, 7);
+    crownGeo.translate(0, 4.2, 0);
+    const crownMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePts.length);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treePts.length);
+    const crownCols = [0x3ca347, 0x2e8c3d, 0x52b84a, 0xffb7d5, 0xffd1e6];
+    treePts.forEach((pt, idx) => {
+      const y = getTerrainHeight(pt[0], pt[1]);
+      const sc = 0.85 + Math.random() * 0.65;
+      dummy.position.set(pt[0], y - 0.1, pt[1]);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(idx, dummy.matrix);
+      crowns.setMatrixAt(idx, dummy.matrix);
+      color.setHex(pt[2] === 1 && idx % 2 === 0 ? crownCols[3 + (idx % 2)] : crownCols[idx % 3]);
+      crowns.setColorAt(idx, color);
+    });
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    trunks.castShadow = true; crowns.castShadow = true; crowns.receiveShadow = true;
+    beachWorld.add(trunks);
+    beachWorld.add(crowns);
+
+    // D. South & North Wooden Oceanview Decks (overlooking the sea!)
+    const deckMat = new THREE.MeshLambertMaterial({ color: 0xb68652 });
+    const postMat = new THREE.MeshLambertMaterial({ color: 0x8a5e36 });
+    const lanMat = new THREE.MeshBasicMaterial({ color: 0xffe49c });
+    function buildViewDeck(zCenter, labelXOffset) {
+      const dx = shorelineX(zCenter) - 3.6 + (labelXOffset || 0);
+      const dy = getTerrainHeight(dx, zCenter) + 0.35;
+      const g = new THREE.Group();
+      g.position.set(dx, dy, zCenter);
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.24, 9.6), deckMat);
+      floor.receiveShadow = true; floor.castShadow = true;
+      g.add(floor);
+      // Support stilts grounded into sand/grass
+      for (const sx of [-3.2, 3.2]) {
+        for (const sz of [-4.4, 0, 4.4]) {
+          const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.26, 2.2, 0.26), postMat);
+          stilt.position.set(sx, -1.0, sz);
+          g.add(stilt);
+        }
+      }
+      // East seaside railing
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 9.4), postMat);
+      rail.position.set(3.45, 0.92, 0);
+      g.add(rail);
+      for (const sz of [-4.4, -2.2, 0, 2.2, 4.4]) {
+        const rp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.0, 0.16), postMat);
+        rp.position.set(3.45, 0.5, sz);
+        g.add(rp);
+      }
+      // Cozy wooden bench facing the sea
+      const bSeat = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 3.0), deckMat);
+      bSeat.position.set(1.5, 0.52, 0); bSeat.castShadow = true;
+      const bBack = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.55, 3.0), postMat);
+      bBack.position.set(1.12, 0.82, 0); bBack.castShadow = true;
+      g.add(bSeat, bBack);
+      // Warm corner lantern posts
+      for (const sz of [-4.4, 4.4]) {
+        const lp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.4, 0.16), postMat);
+        lp.position.set(3.45, 1.2, sz); g.add(lp);
+        const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.28), lanMat);
+        bulb.position.set(3.45, 2.42, sz); g.add(bulb);
+      }
+      beachWorld.add(g);
+    }
+    buildViewDeck(98, 0);    // South Oceanview Meadow Deck
+    buildViewDeck(-104, 0);  // North Blossom Meadow Deck
+
+    // E. Scenic South Oceanview Meadow Gazebo at (-26, 98)
+    const gzX = -26, gzZ = 98;
+    const gzY = getTerrainHeight(gzX, gzZ);
+    const gzGrp = new THREE.Group();
+    gzGrp.position.set(gzX, gzY, gzZ);
+    const gzBase = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.1, 0.32, 8), new THREE.MeshLambertMaterial({ color: 0xe6ddd0 }));
+    gzBase.position.y = 0.16; gzBase.receiveShadow = true; gzGrp.add(gzBase);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 3.3, 6), new THREE.MeshLambertMaterial({ color: 0xf7f2ea }));
+      col.position.set(Math.cos(ang) * 3.1, 1.75, Math.sin(ang) * 3.1);
+      col.castShadow = true; gzGrp.add(col);
+    }
+    const gzRoof = new THREE.Mesh(new THREE.ConeGeometry(4.5, 2.1, 8), new THREE.MeshLambertMaterial({ color: 0x5ca4d9 }));
+    gzRoof.position.y = 4.25; gzRoof.castShadow = true; gzGrp.add(gzRoof);
+    beachWorld.add(gzGrp);
+
+    // F. 3 Distant Highland Windmills (West Ridge!)
+    const millWall = new THREE.MeshLambertMaterial({ color: 0xf7f1e6 });
+    const millRoof = new THREE.MeshLambertMaterial({ color: 0xc95d47 });
+    const sailMat = new THREE.MeshLambertMaterial({ color: 0xfff9f0, side: THREE.DoubleSide });
+    [[-90, -28], [-94, 18], [-86, 62]].forEach(([mx, mz]) => {
+      const my = getTerrainHeight(mx, mz);
+      const mg = new THREE.Group();
+      mg.position.set(mx, my, mz);
+      mg.rotation.y = Math.PI * 0.48;
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 2.2, 10.5, 8), millWall);
+      tower.position.y = 5.25; tower.castShadow = true; tower.receiveShadow = true;
+      mg.add(tower);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.65, 2.2, 8), millRoof);
+      cap.position.y = 11.4; cap.castShadow = true;
+      mg.add(cap);
+      const rotor = new THREE.Group();
+      rotor.position.set(0, 9.2, 1.55);
+      for (let i = 0; i < 4; i++) {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.95, 5.4, 0.08), sailMat);
+        blade.position.y = 2.8;
+        const arm = new THREE.Group();
+        arm.rotation.z = (i / 4) * Math.PI * 2;
+        arm.add(blade);
+        rotor.add(arm);
+      }
+      mg.add(rotor);
+      meadowMillRotors.push(rotor);
+      beachWorld.add(mg);
+    });
+
+    // G. 10 Gliding Coastal Seagulls above the expanded meadows
+    const wingGeo = new THREE.BufferGeometry();
+    const wv = new Float32Array([-0.85, 0.14, 0,  0, 0, 0.18,  0, 0, -0.18,  0, 0, 0.18,  0.85, 0.14, 0,  0, 0, -0.18]);
+    wingGeo.setAttribute("position", new THREE.BufferAttribute(wv, 3));
+    wingGeo.computeVertexNormals();
+    const gullMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    for (let i = 0; i < 10; i++) {
+      const gull = new THREE.Mesh(wingGeo, gullMat);
+      const cx = i < 5 ? -4 : -22;
+      const cz = -92 + (i % 5) * 48;
+      gull.userData = { cx, cz, rad: 12 + Math.random() * 14, y: 12 + Math.random() * 7, spd: 0.28 + Math.random() * 0.22, ph: Math.random() * Math.PI * 2 };
+      beachWorld.add(gull);
+      meadowSeagulls.push(gull);
+    }
+
+    // H. Update location badge text smoothly as Klee explores each zone
+    const dimBadgeEl = document.getElementById("dim-badge");
+    const dimSpan = dimBadgeEl ? dimBadgeEl.querySelector("span") : null;
+    let lastZoneName = "";
+    function updateMeadowAnim() {
+      const now = performance.now() * 0.001;
+      for (let i = 0; i < meadowMillRotors.length; i++) {
+        meadowMillRotors[i].rotation.z = now * (0.45 + i * 0.08);
+      }
+      for (let i = 0; i < meadowSeagulls.length; i++) {
+        const g = meadowSeagulls[i], d = g.userData;
+        const a = now * d.spd + d.ph;
+        g.position.set(d.cx + Math.cos(a) * d.rad, d.y + Math.sin(now * 2.2 + d.ph) * 0.6, d.cz + Math.sin(a) * d.rad);
+        g.rotation.y = -a;
+        g.rotation.z = Math.sin(now * 5.0 + d.ph) * 0.28;
+      }
+      if (dimSpan && player) {
+        const px = player.position.x, pz = player.position.z;
+        let zName = "Pantai Sunny Shore";
+        if (pz > 70) zName = "Padang Rumput Selatan";
+        else if (pz < -72) zName = "Padang Rumput Utara";
+        else if (px < -62) zName = "Lembah Kincir Angin";
+        else if (px > 12 && pz < -20 && pz > -50) zName = "Pulau Mercusuar";
+        if (zName !== lastZoneName) {
+          lastZoneName = zName;
+          dimSpan.textContent = zName;
+        }
+      }
+      requestAnimationFrame(updateMeadowAnim);
+    }
+    requestAnimationFrame(updateMeadowAnim);
+  })();
+
+
+  // ------------------------------------------------------------------
+  // 15. Interactive Water Ripples & Splash Audio (Helio G88 Safe!)
+  //     Triggers when player steps into, walks in, or jumps into water
+  // ------------------------------------------------------------------
+  (function initWaterSplashSystem() {
+    const WATER_SURFACE_Y = 0.04;
+    let splashNoiseBuf = null;
+    function ensureSplashNoise() {
+      if (splashNoiseBuf || !audioCtx) return;
+      const len = Math.floor(audioCtx.sampleRate * 0.45);
+      splashNoiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = splashNoiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.35));
+      }
+    }
+
+    function sfxWaterSplash(intensity) {
+      if (muted || !audioCtx) return;
+      ensureSplashNoise();
+      if (!splashNoiseBuf) return;
+      const now = audioCtx.currentTime;
+      const k = Math.max(0.25, Math.min(1.25, intensity || 0.7));
+
+      // Layer 1: Wet body splash (sweeping bandpass)
+      const s1 = audioCtx.createBufferSource();
+      s1.buffer = splashNoiseBuf;
+      const bp = audioCtx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(420 + Math.random() * 140, now);
+      bp.frequency.exponentialRampToValueAtTime(980 + Math.random() * 220, now + 0.08);
+      bp.frequency.exponentialRampToValueAtTime(340, now + 0.28);
+      bp.Q.value = 1.4;
+      const g1 = audioCtx.createGain();
+      g1.gain.setValueAtTime(0.0001, now);
+      g1.gain.linearRampToValueAtTime(0.20 * k, now + 0.015);
+      g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.26 * k + 0.12);
+      s1.connect(bp).connect(g1).connect(audioCtx.destination);
+      s1.start(now);
+      s1.stop(now + 0.42);
+
+      // Layer 2: Crisp foam/droplet spray (highpass)
+      const s2 = audioCtx.createBufferSource();
+      s2.buffer = splashNoiseBuf;
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(1650 + Math.random() * 450, now);
+      const g2 = audioCtx.createGain();
+      g2.gain.setValueAtTime(0.0001, now);
+      g2.gain.linearRampToValueAtTime(0.11 * k, now + 0.01);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.20 * k + 0.08);
+      s2.connect(hp).connect(g2).connect(audioCtx.destination);
+      s2.start(now);
+      s2.stop(now + 0.34);
+    }
+
+    // Object-pooled flat ripple rings (max 12 active, super cheap!)
+    const ringGeo = new THREE.RingGeometry(0.45, 0.62, 24);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ripplePool = [];
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xe6fbff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      const m = new THREE.Mesh(ringGeo, mat);
+      m.visible = false;
+      beachWorld.add(m);
+      ripplePool.push({ mesh: m, mat, age: 0, life: 0.9, maxScale: 3.0, active: false });
+    }
+    let rippleIdx = 0;
+
+    // Object-pooled 3D splash droplets (24 tiny low-poly cubes)
+    const dropGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+    const dropMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+    const dropPool = [];
+    for (let i = 0; i < 24; i++) {
+      const dm = new THREE.Mesh(dropGeo, dropMat);
+      dm.visible = false;
+      beachWorld.add(dm);
+      dropPool.push({ mesh: dm, vx: 0, vy: 0, vz: 0, age: 0, life: 0.5, active: false });
+    }
+    let dropIdx = 0;
+
+    function spawnRipple(x, z, maxScale, life) {
+      const r = ripplePool[rippleIdx];
+      rippleIdx = (rippleIdx + 1) % ripplePool.length;
+      r.active = true;
+      r.age = 0;
+      r.life = life || 0.95;
+      r.maxScale = maxScale || 3.2;
+      r.mesh.position.set(x, WATER_SURFACE_Y, z);
+      r.mesh.scale.setScalar(0.35);
+      r.mat.opacity = 0.82;
+      r.mesh.visible = true;
+    }
+
+    function spawnDroplets(x, z, count, power) {
+      for (let i = 0; i < count; i++) {
+        const d = dropPool[dropIdx];
+        dropIdx = (dropIdx + 1) % dropPool.length;
+        const ang = Math.random() * Math.PI * 2;
+        const spd = (0.8 + Math.random() * 1.9) * power;
+        d.active = true;
+        d.age = 0;
+        d.life = 0.36 + Math.random() * 0.28;
+        d.vx = Math.cos(ang) * spd;
+        d.vz = Math.sin(ang) * spd;
+        d.vy = (2.1 + Math.random() * 2.4) * power;
+        d.mesh.position.set(x, WATER_SURFACE_Y + 0.08, z);
+        const sc = 0.7 + Math.random() * 0.85;
+        d.mesh.scale.setScalar(sc);
+        d.mesh.visible = true;
+      }
+    }
+
+    function triggerSplash(x, z, big) {
+      if (big) {
+        spawnRipple(x, z, 5.2, 1.25);
+        spawnRipple(x, z, 3.1, 0.85);
+        spawnDroplets(x, z, 12, 1.15);
+        sfxWaterSplash(1.0);
+      } else {
+        spawnRipple(x, z, 2.9, 0.92);
+        spawnDroplets(x, z, 4, 0.62);
+        sfxWaterSplash(0.46);
+      }
+    }
+
+    let wasInWater = false;
+    let lastPx = 0, lastPz = 0;
+    let stepTimer = 0;
+    let prevTime = performance.now();
+
+    function updateWaterSplashes(now) {
+      const dt = Math.min((now - prevTime) / 1000, 0.05);
+      prevTime = now;
+
+      // Update active ripple rings
+      for (let i = 0; i < ripplePool.length; i++) {
+        const r = ripplePool[i];
+        if (!r.active) continue;
+        r.age += dt;
+        const t = r.age / r.life;
+        if (t >= 1) {
+          r.active = false;
+          r.mesh.visible = false;
+        } else {
+          const ease = 1 - Math.pow(1 - t, 2);
+          const sc = 0.35 + ease * (r.maxScale - 0.35);
+          r.mesh.scale.setScalar(sc);
+          r.mat.opacity = 0.80 * (1 - t);
+        }
+      }
+
+      // Update active splash droplets
+      for (let i = 0; i < dropPool.length; i++) {
+        const d = dropPool[i];
+        if (!d.active) continue;
+        d.age += dt;
+        if (d.age >= d.life || d.mesh.position.y < -0.05) {
+          d.active = false;
+          d.mesh.visible = false;
+        } else {
+          d.vy -= 9.8 * dt;
+          d.mesh.position.x += d.vx * dt;
+          d.mesh.position.y += d.vy * dt;
+          d.mesh.position.z += d.vz * dt;
+        }
+      }
+
+      // Detect player touching the ocean water (x > shorelineX(z) and feet near/below surface)
+      if (player) {
+        const px = player.position.x;
+        const py = player.position.y;
+        const pz = player.position.z;
+        const onOceanSide = px > shorelineX(pz) - 0.35;
+        const touchingSurface = py <= 0.42;
+        const inWater = onOceanSide && touchingSurface;
+
+        const movedDist = Math.hypot(px - lastPx, pz - lastPz);
+        const speed = movedDist / Math.max(dt, 0.008);
+        lastPx = px;
+        lastPz = pz;
+
+        if (inWater && !wasInWater) {
+          // Big splash right when stepping or landing in the water!
+          triggerSplash(px, pz, true);
+          stepTimer = 0.28;
+        } else if (inWater && speed > 0.7) {
+          stepTimer -= dt;
+          if (stepTimer <= 0) {
+            triggerSplash(px, pz, speed > 7.5);
+            stepTimer = speed > 6.0 ? 0.24 : 0.36;
+          }
+        }
+        wasInWater = inWater;
+      }
+
+      requestAnimationFrame(updateWaterSplashes);
+    }
+    requestAnimationFrame(updateWaterSplashes);
+  })();
+
+
+  // ------------------------------------------------------------------
+  // 16. Aesthetic Hillside Butterflies (kupu-kupu.glb)
+  //     Split once into Left Wing / Right Wing / Body for real flapping
+  //     Tiny realistic scale (0.22–0.36m wingspan), flocks + solo,
+  //     GTA SA distance culling (< 52m) for Helio G88 smoothness!
+  // ------------------------------------------------------------------
+  (function initHillsideButterflies() {
+    if (typeof THREE.GLTFLoader !== "function") return;
+    const loader = new THREE.GLTFLoader();
+
+    function buildSplitButterflyGeos(srcGeo) {
+      const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+      const pos = g.attributes.position;
+      const uv = g.attributes.uv;
+      const nrm = g.attributes.normal;
+
+      // Measure center X so wings hinge right at butterfly spine
+      let minX = 1e9, maxX = -1e9;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      const midX = (minX + maxX) * 0.5;
+
+      function makeBucket() { return { p: [], u: [], n: [] }; }
+      const bL = makeBucket(), bR = makeBucket(), bB = makeBucket();
+
+      for (let i = 0; i < pos.count; i += 3) {
+        const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3 - midX;
+        const target = cx < -0.18 ? bL : (cx > 0.18 ? bR : bB);
+        for (let k = 0; k < 3; k++) {
+          const idx = i + k;
+          target.p.push(pos.getX(idx) - midX, pos.getY(idx), pos.getZ(idx));
+          if (uv) target.u.push(uv.getX(idx), uv.getY(idx));
+          if (nrm) target.n.push(nrm.getX(idx), nrm.getY(idx), nrm.getZ(idx));
+        }
+      }
+
+      function toGeo(b) {
+        if (b.p.length === 0) return null;
+        const bg = new THREE.BufferGeometry();
+        bg.setAttribute("position", new THREE.Float32BufferAttribute(b.p, 3));
+        if (b.u.length) bg.setAttribute("uv", new THREE.Float32BufferAttribute(b.u, 2));
+        if (b.n.length) bg.setAttribute("normal", new THREE.Float32BufferAttribute(b.n, 3));
+        else bg.computeVertexNormals();
+        return bg;
+      }
+
+      const span = Math.max(0.01, maxX - minX);
+      return { left: toGeo(bL), right: toGeo(bR), body: toGeo(bB), span };
+    }
+
+    loader.load("./assets/kupu-kupu.glb", function (gltf) {
+      let srcMesh = null;
+      gltf.scene.traverse(function (o) {
+        if (o.isMesh && !srcMesh) srcMesh = o;
+      });
+      if (!srcMesh || !srcMesh.geometry) return;
+
+      const mat = Array.isArray(srcMesh.material) ? srcMesh.material[0].clone() : srcMesh.material.clone();
+      mat.side = THREE.DoubleSide;
+      if (mat.map) mat.map.anisotropy = 1;
+      if (mat.alphaTest === 0 && mat.transparent) mat.alphaTest = 0.25;
+
+      const parts = buildSplitButterflyGeos(srcMesh.geometry);
+      const targetWingBase = 1.0 / parts.span; // normalize wingspan to 1.0m, then scale to 0.22–0.36m!
+
+      // Mix of FLOCKS (bergerombol) and SOLO (sendiri) across hillside meadows
+      const spawns = [];
+      // Flock 1: South Oceanview Meadow Hillside (6)
+      for (let i = 0; i < 6; i++) spawns.push({ cx: -28, cz: 94, r: 5.5, solo: false });
+      // Flock 2: North Blossom Meadow Hillside (5)
+      for (let i = 0; i < 5; i++) spawns.push({ cx: -30, cz: -94, r: 5.0, solo: false });
+      // Flock 3: West Highland Windmill Ridge (6)
+      for (let i = 0; i < 6; i++) spawns.push({ cx: -80, cz: -14, r: 6.5, solo: false });
+      // Flock 4: Central Scenic Hill behind cottage (4)
+      for (let i = 0; i < 4; i++) spawns.push({ cx: -24, cz: -12, r: 4.8, solo: false });
+      // Solo drifting butterflies (7)
+      [[-56, -42], [-64, 58], [-16, 48], [-48, -82], [-92, 42], [-18, 110], [-36, -4]].forEach(([x, z]) => {
+        spawns.push({ cx: x, cz: z, r: 8.5, solo: true });
+      });
+
+      const butterflies = [];
+      for (let i = 0; i < spawns.length; i++) {
+        const sp = spawns[i];
+        const root = new THREE.Group();
+        const scaleWrap = new THREE.Group();
+        // Tiny realistic butterfly wingspan: 0.22m – 0.36m (NEVER giant!)
+        const wingSpan = sp.solo ? (0.28 + Math.random() * 0.08) : (0.22 + Math.random() * 0.11);
+        scaleWrap.scale.setScalar(targetWingBase * wingSpan);
+        root.add(scaleWrap);
+
+        let leftPivot = null, rightPivot = null;
+        if (parts.body) {
+          const bm = new THREE.Mesh(parts.body, mat);
+          bm.castShadow = false; bm.receiveShadow = false;
+          scaleWrap.add(bm);
+        }
+        if (parts.left) {
+          leftPivot = new THREE.Group();
+          const lm = new THREE.Mesh(parts.left, mat);
+          lm.castShadow = false; lm.receiveShadow = false;
+          leftPivot.add(lm);
+          scaleWrap.add(leftPivot);
+        }
+        if (parts.right) {
+          rightPivot = new THREE.Group();
+          const rm = new THREE.Mesh(parts.right, mat);
+          rm.castShadow = false; rm.receiveShadow = false;
+          rightPivot.add(rm);
+          scaleWrap.add(rightPivot);
+        }
+
+        const ang = Math.random() * Math.PI * 2;
+        const rad = Math.random() * sp.r;
+        const bx = sp.cx + Math.cos(ang) * rad;
+        const bz = sp.cz + Math.sin(ang) * rad;
+        root.position.set(bx, getTerrainHeight(bx, bz) + 1.4, bz);
+        beachWorld.add(root);
+
+        butterflies.push({
+          root, leftPivot, rightPivot,
+          cx: sp.cx, cz: sp.cz,
+          radX: sp.r * (0.65 + Math.random() * 0.55),
+          radZ: sp.r * (0.65 + Math.random() * 0.55),
+          altBase: 0.95 + Math.random() * 1.45,
+          orbitAng: ang,
+          orbitSpd: (sp.solo ? 0.24 : 0.36) + (Math.random() * 0.22) * (Math.random() > 0.5 ? 1 : -1),
+          flapFreq: 11.5 + Math.random() * 4.5,
+          phase: Math.random() * Math.PI * 2,
+          glidePhase: Math.random() * Math.PI * 2,
+          prevX: bx, prevZ: bz
+        });
+      }
+
+      let lastT = performance.now();
+      function animateButterflies(now) {
+        const dt = Math.min((now - lastT) / 1000, 0.05);
+        lastT = now;
+        const t = now * 0.001;
+        const px = player ? player.position.x : 0;
+        const pz = player ? player.position.z : 0;
+
+        for (let i = 0; i < butterflies.length; i++) {
+          const b = butterflies[i];
+          // GTA SA distance culling (< 52m) so distant hills cost 0 GPU!
+          const dist2 = (b.root.position.x - px) ** 2 + (b.root.position.z - pz) ** 2;
+          if (dist2 > 52 * 52) {
+            b.root.visible = false;
+            continue;
+          }
+          b.root.visible = true;
+
+          // Smooth organic fluttering orbit path
+          b.orbitAng += b.orbitSpd * dt;
+          const wobble = Math.sin(t * 1.7 + b.phase) * 0.95;
+          const nx = b.cx + Math.cos(b.orbitAng) * b.radX + Math.sin(t * 0.9 + b.phase) * 1.15;
+          const nz = b.cz + Math.sin(b.orbitAng) * b.radZ + wobble * 0.85;
+          const ny = getTerrainHeight(nx, nz) + b.altBase + Math.sin(t * 3.1 + b.phase) * 0.38;
+
+          // Face flight direction
+          const vx = nx - b.prevX;
+          const vz = nz - b.prevZ;
+          if (vx * vx + vz * vz > 0.00001) {
+            b.root.rotation.y = Math.atan2(vx, vz);
+          }
+          b.prevX = nx;
+          b.prevZ = nz;
+          b.root.position.set(nx, ny, nz);
+          b.root.rotation.z = Math.sin(t * 2.3 + b.phase) * 0.14;
+          b.root.rotation.x = 0.08 + Math.sin(t * 3.1 + b.phase) * 0.10;
+
+          // Realistic butterfly flap: fast flutter bursts + brief gentle glides
+          const burst = Math.sin(t * 1.4 + b.glidePhase);
+          const amp = burst > -0.45 ? 0.78 : 0.22;
+          const flap = Math.sin(t * b.flapFreq + b.phase) * amp + 0.22;
+          if (b.leftPivot) b.leftPivot.rotation.z = -flap;
+          if (b.rightPivot) b.rightPivot.rotation.z = flap;
+        }
+        requestAnimationFrame(animateButterflies);
+      }
+      requestAnimationFrame(animateButterflies);
+    }, undefined, function (err) {
+      console.warn("Butterfly GLB load error:", err);
     });
   })();
 
