@@ -4334,6 +4334,16 @@
         target = "Lompat_Senang"; once = true; fade = 0.15; kleeIdleTime = 0;
       } else if (waveTimer > 0 && !moving) {
         target = "Melambai"; once = true; kleeIdleTime = 0;
+      } else if (mag <= 0.08 && actualSpeed > 3.2 && kleeWasMoving === 2 && kleeStopTimer <= 0) {
+        // Joystick dilepas saat lari kencang: langsung rem satu kaki
+        // terangkat (Rem_Lari), jangan turun dulu ke Jalan.
+        target = "Rem_Lari"; once = true; fade = 0.14; kleeStopTimer = 0.85; kleeIdleTime = 0;
+      } else if (mag <= 0.08 && actualSpeed > 1.4 && actualSpeed <= 3.2 && kleeWasMoving === 1 && kleeStopTimer <= 0) {
+        target = "Berhenti"; once = true; fade = 0.16; kleeStopTimer = 0.55; kleeIdleTime = 0;
+      } else if (kleeStopTimer > 0 && mag <= 0.08) {
+        kleeStopTimer -= dt;
+        target = kleeCurAnim; once = true;
+        if (kleeStopTimer <= 0) kleeWasMoving = 0;
       } else if (running) {
         target = "Lari"; kleeWasMoving = 2; kleeStopTimer = 0; kleeIdleTime = 0;
       } else if (moving) {
