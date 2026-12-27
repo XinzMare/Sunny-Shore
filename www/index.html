@@ -14,11 +14,13 @@
     touch-action: none;
   }
   #game-container { position: relative; width: 100%; height: 100%; overflow: hidden; }
-  #scene-canvas { display: block; width: 100%; height: 100%; }
+  #scene-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
   /* HUD Overlay */
-  .hud { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+  .hud { position: absolute; inset: 0; pointer-events: none; z-index: 10; touch-action: none; }
+  .hud button { touch-action: none; }
   .hud-interactive { pointer-events: auto; }
+  .action-cluster .act-btn, .tr-panel .util-btn { pointer-events: auto; }
 
   /* Top-Left: Minimap + HP Card + Quest */
   .tl-panel {
@@ -80,7 +82,7 @@
   .quest-done { color: #bbf7d0; text-decoration: line-through; opacity: 0.85; }
 
   /* Top-Right: Utility Controls */
-  .tr-panel {
+  .tr-panel { pointer-events: none;
     position: absolute; top: 14px; right: 14px;
     display: flex; align-items: center; gap: 7px;
   }
@@ -99,8 +101,8 @@
 
   /* Bottom-Left: Virtual Joystick */
   .joystick-zone {
-    position: absolute; bottom: 26px; left: 26px;
-    width: 116px; height: 116px; border-radius: 50%;
+    position: absolute; bottom: 10px; left: 10px;
+    width: 150px; height: 150px; border-radius: 50%;
     background: radial-gradient(circle, rgba(20,30,38,0.28) 0%, rgba(20,30,38,0.52) 100%);
     border: 2px solid rgba(255,255,255,0.45);
     display: flex; align-items: center; justify-content: center;
@@ -117,7 +119,7 @@
   }
 
   /* Bottom-Right: Action Buttons */
-  .action-cluster {
+  .action-cluster { pointer-events: none;
     position: absolute; bottom: 22px; right: 22px;
     width: 196px; height: 162px;
   }
@@ -180,7 +182,7 @@
     .tr-panel { top: 68px; right: 10px; gap: 5px; }
     .util-btn { height: 28px; padding: 0 8px; font-size: 10px; }
     .util-icon { width: 28px; padding: 0; }
-    .joystick-zone { width: 96px; height: 96px; left: 14px; bottom: 20px; }
+    .joystick-zone { width: 132px; height: 132px; left: 8px; bottom: 12px; }
     .joystick-knob { width: 40px; height: 40px; }
     .action-cluster { width: 168px; height: 142px; right: 10px; bottom: 14px; }
     #btn-atk { width: 62px; height: 62px; right: 2px; bottom: 2px; }
@@ -724,7 +726,7 @@
     </div>
 
     <!-- Top Right -->
-    <div class="tr-panel hud-interactive">
+    <div class="tr-panel">
       <button class="util-btn" id="btn-weather" title="Ubah Cuaca (Cerah / Kabut / Hujan)">
         <span id="weather-icon">☀️</span><span class="util-label" id="weather-label">Cerah</span>
       </button>
@@ -752,7 +754,7 @@
     </div>
 
     <!-- Bottom Right: Action Buttons -->
-    <div class="action-cluster hud-interactive">
+    <div class="action-cluster">
       <button class="act-btn" id="btn-ult" title="Solar Flame (E)">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffcf75" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c.5 4-2.5 6.5-2.5 10a4.5 4.5 0 0 0 9 0c0-2.5-1.5-4.5-2.5-6-.5 2-2 2.5-2 2.5S14 5.5 12 2z"/></svg>
         <span class="lbl">ULT</span>

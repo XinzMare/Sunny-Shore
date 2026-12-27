@@ -3212,8 +3212,12 @@
   const activeTouches = new Map();
   let lastPinchDist = 0;
 
-  canvas.addEventListener("pointerdown", (e) => {
+  window.addEventListener("pointerdown", (e) => {
     if (joyActive && e.pointerId === joyId) return;
+    // Sentuhan di tombol/menu/joystick bukan untuk kamera;
+    // di luar itu, seluruh layar adalah area geser kamera.
+    if (e.target && e.target.closest &&
+        e.target.closest("button, .joystick-zone, #ss-main-menu, #ss-pause-menu, .dim-popup, input, select, a")) return;
     initAudio();
     activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activeTouches.size === 1) {
@@ -3251,8 +3255,8 @@
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
-    camTargetYaw -= dx * 0.0068;
-    camTargetPitch = Math.max(0.06, Math.min(1.12, camTargetPitch + dy * 0.0055));
+    camTargetYaw -= dx * 0.0085;
+    camTargetPitch = Math.max(0.02, Math.min(1.25, camTargetPitch + dy * 0.0068));
   });
   function endPointer(e) {
     if (joyActive && e.pointerId === joyId) {
@@ -3285,17 +3289,30 @@
   // Virtual Joystick (uses window-level pointer tracking instead of blocking setPointerCapture)
   const joyZone = document.getElementById("joystick-zone");
   const joyKnob = document.getElementById("joystick-knob");
+  let joyOriginX = 0, joyOriginY = 0;
   function updateJoystick(clientX, clientY) {
-    const r = joyZone.getBoundingClientRect();
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
-    const maxR = r.width * 0.36;
-    let dx = clientX - cx, dy = clientY - cy;
+    const maxR = 46;
+    let dx = clientX - joyOriginX, dy = clientY - joyOriginY;
     const dist = Math.hypot(dx, dy);
-    if (dist > maxR) { dx = (dx / dist) * maxR; dy = (dy / dist) * maxR; }
-    joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-    state.joyX = dx / maxR;
-    state.joyY = dy / maxR;
+    if (dist > maxR) {
+      // Pusat joystick ikut bergeser mengikuti jempol (floating),
+      // jadi dorongan penuh tetap terasa walau jempol meleset jauh.
+      joyOriginX += dx - (dx / dist) * maxR;
+      joyOriginY += dy - (dy / dist) * maxR;
+      dx = (dx / dist) * maxR; dy = (dy / dist) * maxR;
+    }
+    const zr = joyZone.getBoundingClientRect();
+    const baseX = joyOriginX - (zr.left + zr.width / 2);
+    const baseY = joyOriginY - (zr.top + zr.height / 2);
+    joyKnob.style.transform = `translate(${baseX + dx}px, ${baseY + dy}px)`;
+    const dead = 0.10;
+    const m = Math.hypot(dx, dy) / maxR;
+    if (m < dead) { state.joyX = 0; state.joyY = 0; }
+    else {
+      const scaled = (m - dead) / (1 - dead);
+      state.joyX = (dx / maxR) / m * scaled;
+      state.joyY = (dy / maxR) / m * scaled;
+    }
   }
   joyZone.addEventListener("pointerdown", (e) => {
     if (joyActive) return;
@@ -3304,6 +3321,8 @@
     initAudio();
     joyActive = true;
     joyId = e.pointerId;
+    joyOriginX = e.clientX;
+    joyOriginY = e.clientY;
     updateJoystick(e.clientX, e.clientY);
   });
   function endJoystick(e) {
@@ -3691,9 +3710,10 @@
     if (keys["KeyW"] || keys["ArrowUp"]) iy -= 1;
     if (keys["KeyS"] || keys["ArrowDown"]) iy += 1;
     const mag = Math.hypot(ix, iy);
-    if (mag > 1) { ix /= mag; iy /= mag; }
+    if (mag > 0.001) { ix /= mag; iy /= mag; }
+    const magClamped = Math.min(1, mag);
 
-    const speed = state.dashTimer > 0 ? 12.5 : 5.6;
+    const speed = state.dashTimer > 0 ? 12.5 : (2.0 + 3.6 * magClamped);
     const fwdX = -Math.sin(state.camYaw);
     const fwdZ = -Math.cos(state.camYaw);
     const rightX = Math.cos(state.camYaw);
