@@ -3022,6 +3022,22 @@
   let kleeStopTimer = 0;
   let kleeWasMoving = 0; // 0 diam, 1 jalan, 2 lari
   let smoothMag = 0.0;
+  // Lapisan ayunan lengan prosedural di atas klip GLB: klip aslinya
+  // lengannya lurus kaku seperti tegang, jadi ditambah ayunan,
+  // tekukan siku rileks, dan napas idle yang halus.
+  const kleeBones = {};
+  let armPhase = 0, armAmp = 0, armWeight = 1;
+  const _bq1 = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bq3 = new THREE.Quaternion();
+  const _bAxis = new THREE.Vector3();
+  function rotateBoneModel(bone, ax, ay, az, angle) {
+    if (!bone || !bone.parent || Math.abs(angle) < 0.0001) return;
+    // Sumbu dalam ruang karakter -> ruang dunia (ikut yaw pemain)
+    _bAxis.set(ax, ay, az).applyQuaternion(player.quaternion);
+    _bq1.setFromAxisAngle(_bAxis, angle);
+    bone.parent.getWorldQuaternion(_bq2);
+    _bq3.copy(_bq2).invert().multiply(_bq1).multiply(_bq2);
+    bone.quaternion.premultiply(_bq3);
+  }
   let landTimer = 0;
   let wasGrounded = true;
   let waveTimer = 0;
@@ -3119,6 +3135,18 @@
         model.scale.setScalar(0.0118);
         model.position.set(0, 0.01, 0);
 
+        model.traverse(function (o) {
+          if (!o.name) return;
+          if (o.name.indexOf("Left_arm") === 0) kleeBones.armL = o;
+          else if (o.name.indexOf("Right_arm") === 0) kleeBones.armR = o;
+          else if (o.name.indexOf("Left_elbow") === 0) kleeBones.elbowL = o;
+          else if (o.name.indexOf("Right_elbow") === 0) kleeBones.elbowR = o;
+          else if (o.name.indexOf("Left_wrist") === 0) kleeBones.wristL = o;
+          else if (o.name.indexOf("Right_wrist") === 0) kleeBones.wristR = o;
+          else if (o.name.indexOf("Left_shoulder") === 0) kleeBones.shoulderL = o;
+          else if (o.name.indexOf("Right_shoulder") === 0) kleeBones.shoulderR = o;
+          else if (o.name.indexOf("Chest") === 0) kleeBones.chest = o;
+        });
         kleeMixer = new THREE.AnimationMixer(model);
         window._hkActions = kleeActions;
         clips.forEach(function (clip) {
@@ -3872,6 +3900,42 @@
       playKleeAnim(target, fade, once);
       if (kleeActions.Jalan) kleeActions.Jalan.timeScale = 0.9 + Math.min(1, smoothMag) * 0.7;
       if (kleeActions.Lari) kleeActions.Lari.timeScale = state.dashTimer > 0 ? 1.35 : 1.1;
+
+      // --- Ayunan lengan prosedural (anti kaku) ---
+      // Amplitudo naik/turun halus saat mulai & berhenti bergerak,
+      // jadi tidak ada hentakan di transisi idle <-> jalan <-> lari.
+      const expressive = (target === "Melambai" || target === "Lompat_Senang");
+      armWeight += ((expressive ? 0 : 1) - armWeight) * Math.min(1, dt * 7);
+      const targetAmp = moving ? (running ? 0.80 : 0.46) * Math.min(1, 0.35 + smoothMag) : 0;
+      armAmp += (targetAmp - armAmp) * Math.min(1, dt * (moving ? 5.5 : 4.0));
+      if (armAmp > 0.005) armPhase += dt * (running ? 10.6 : 7.4) * (0.65 + 0.35 * Math.min(1, smoothMag));
+      const w = armWeight;
+      if (w > 0.01 && kleeBones.armL) {
+        const swing = Math.sin(armPhase);
+        const breathe = Math.sin(elapsed * 1.55);
+        const idleSway = Math.sin(elapsed * 1.25) * 0.045 * (1 - Math.min(1, armAmp * 2));
+        // Ayunan maju-mundur berlawanan arah langkah (sumbu X karakter;
+        // sudut positif = lengan ke belakang)
+        rotateBoneModel(kleeBones.armL, 1, 0, 0, (swing * armAmp + idleSway) * w);
+        rotateBoneModel(kleeBones.armR, 1, 0, 0, (-swing * armAmp - idleSway) * w);
+        // Lengan sedikit menjauh dari badan + ikut napas saat idle
+        const relax = (0.10 + breathe * 0.022 * (1 - Math.min(1, armAmp * 2))) * w;
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, relax);
+        rotateBoneModel(kleeBones.armR, 0, 0, 1, -relax);
+        // Siku selalu tertekuk rileks; makin tertekuk saat lengan
+        // mengayun ke depan dan saat berlari (tidak lurus tegang)
+        const bendL = 0.24 + armAmp * 0.38 + Math.max(0, -swing) * armAmp * 0.45 + breathe * 0.03;
+        const bendR = 0.24 + armAmp * 0.38 + Math.max(0, swing) * armAmp * 0.45 + breathe * 0.03;
+        rotateBoneModel(kleeBones.elbowL, 1, 0, 0, -bendL * w);
+        rotateBoneModel(kleeBones.elbowR, 1, 0, 0, -bendR * w);
+        // Pergelangan mengikuti ayunan dengan jeda fase (lemas alami)
+        rotateBoneModel(kleeBones.wristL, 1, 0, 0, Math.sin(armPhase - 0.8) * armAmp * 0.38 * w);
+        rotateBoneModel(kleeBones.wristR, 1, 0, 0, -Math.sin(armPhase - 0.8) * armAmp * 0.38 * w);
+        // Bahu ikut berputar sedikit berlawanan pinggul + napas dada
+        rotateBoneModel(kleeBones.shoulderL, 0, 1, 0, swing * armAmp * 0.16 * w);
+        rotateBoneModel(kleeBones.shoulderR, 0, 1, 0, swing * armAmp * 0.16 * w);
+        rotateBoneModel(kleeBones.chest, 1, 0, 0, breathe * 0.018 * (1 - Math.min(1, armAmp * 2)) * w);
+      }
     }
 
     // Attack gesture trigger
