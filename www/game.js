@@ -3766,39 +3766,107 @@
   document.getElementById("btn-jump").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doJump(); });
 
   // Utility buttons
+  // ------------------------------------------------------------------
+  // Siklus waktu 24 jam: fajar, pagi terbit, siang, sore, senja,
+  // magrib, malam. Warna langit/cahaya/air diinterpolasi halus antar
+  // keyframe; matahari bergerak timur->barat, malam diganti bulan.
+  // 1 jam game = 45 detik nyata (sehari penuh 18 menit).
+  // ------------------------------------------------------------------
+  const DAY_KEYS = [
+    // jam, fog, skyTint, sunCol, sunInt, hemiSky, hemiGnd, hemiInt, shallow, deep, skyMid, glow, exposure, gelap(0-1)
+    [0.0,  0x132242, 0x263f70, 0x99c6ff, 0.58, 0x4a6db5, 0x1a263a, 0.44, 0x18566e, 0x081e36, 0x122347, 0xffca57, 0.92, 1],
+    [4.5,  0x16264a, 0x2c4476, 0x99c6ff, 0.55, 0x4a6db5, 0x1c2a40, 0.44, 0x1a5a72, 0x0a2238, 0x16294e, 0xffca57, 0.92, 1],
+    [5.5,  0x5a5a8a, 0x8a7ab0, 0xffb38a, 0.55, 0x8a8ac9, 0x3a3a52, 0.46, 0x2d7a8e, 0x123a52, 0x5a5a9e, 0xffc26b, 0.94, 0.55],
+    [6.5,  0xf2b183, 0xffc9a3, 0xffa95e, 1.05, 0xffc9a3, 0x5e5240, 0.56, 0x35b3b8, 0x14607e, 0xf2a56b, 0xffc26b, 0.99, 0.12],
+    [8.0,  0x9fd4f7, 0xffffff, 0xffe7b8, 1.12, 0x8fd0ff, 0x6fae4e, 0.66, 0x22c8c4, 0x0b5f87, 0x4ea6f5, 0xffcf63, 1.02, 0],
+    [12.0, 0x9fd4f7, 0xffffff, 0xfff3d0, 1.18, 0x8fd0ff, 0x74b554, 0.68, 0x26d0c8, 0x0c648e, 0x55aef7, 0xffcf63, 1.03, 0],
+    [16.0, 0xa8d8f2, 0xfff2dd, 0xffe0a8, 1.10, 0x93c8f2, 0x6a9a4e, 0.63, 0x22c0bc, 0x0d5a80, 0x6ab0e8, 0xffcf63, 1.01, 0],
+    [17.5, 0xf0a878, 0xffbe8f, 0xff9b4a, 1.15, 0xffb58a, 0x5e4a3e, 0.56, 0x2d9fa8, 0x123e5e, 0xd96159, 0xffb740, 0.99, 0.08],
+    [18.5, 0xe68d6a, 0xff9e70, 0xff7e3e, 0.85, 0xf09a7a, 0x4f3d42, 0.50, 0x2a8a96, 0x103652, 0xb04a5e, 0xffb740, 0.96, 0.35],
+    [19.5, 0x3a3f6e, 0x4a4f8a, 0x9ab8e8, 0.55, 0x5e6eb5, 0x26304a, 0.46, 0x1e627a, 0x0c2a42, 0x2c3a6e, 0xffca57, 0.93, 0.8],
+    [21.0, 0x132242, 0x263f70, 0x99c6ff, 0.58, 0x4a6db5, 0x1a263a, 0.44, 0x18566e, 0x081e36, 0x122347, 0xffca57, 0.92, 1],
+    [24.0, 0x132242, 0x263f70, 0x99c6ff, 0.58, 0x4a6db5, 0x1a263a, 0.44, 0x18566e, 0x081e36, 0x122347, 0xffca57, 0.92, 1]
+  ];
+  let gameHour = 9.0; // mulai pagi cerah
+  const _cA = new THREE.Color(), _cB = new THREE.Color();
+  function lerpHex(a, b, t, target) {
+    _cA.setHex(a); _cB.setHex(b);
+    target.copy(_cA).lerp(_cB, t);
+    return target;
+  }
+  function phaseName(h) {
+    if (h < 4.5 || h >= 21) return ["Malam", "🌙"];
+    if (h < 6) return ["Fajar", "🌄"];
+    if (h < 8) return ["Pagi Terbit", "🌅"];
+    if (h < 11) return ["Pagi", "🌤️"];
+    if (h < 15) return ["Siang", "☀️"];
+    if (h < 17.5) return ["Sore", "🌤️"];
+    if (h < 18.75) return ["Senja", "🌇"];
+    return ["Magrib", "🌆"];
+  }
+  const _curTime = { sunInt: 1.12, skyMid: 0x4ea6f5, darkness: 0 };
+  function applyClock() {
+    const h = gameHour;
+    let i = 0;
+    while (i < DAY_KEYS.length - 2 && DAY_KEYS[i + 1][0] <= h) i++;
+    const A = DAY_KEYS[i], B = DAY_KEYS[i + 1];
+    const t = Math.min(1, Math.max(0, (h - A[0]) / (B[0] - A[0])));
+    const L = function (idx) { return A[idx] + (B[idx] - A[idx]) * t; };
+    lerpHex(A[1], B[1], t, scene.fog.color);
+    if (!weatherPresets[weatherIdx].skyTint) lerpHex(A[2], B[2], t, skyMat.color);
+    lerpHex(A[3], B[3], t, sunLight.color);
+    _curTime.sunInt = L(4);
+    sunLight.intensity = _curTime.sunInt * weatherPresets[weatherIdx].sunMul;
+    lerpHex(A[5], B[5], t, hemiLight.color);
+    lerpHex(A[6], B[6], t, hemiLight.groundColor);
+    hemiLight.intensity = L(7);
+    lerpHex(A[8], B[8], t, waterUniforms.uShallow.value);
+    lerpHex(A[9], B[9], t, waterUniforms.uDeep.value);
+    _curTime.skyMid = lerpHex(A[10], B[10], t, waterUniforms.uSkyColor.value).getHex();
+    lerpHex(A[3], B[3], t, waterUniforms.uSunColor.value);
+    const glow = lerpHex(A[11], B[11], t, _cA).getHex();
+    windowMats.forEach((m) => m.color.setHex(glow));
+    renderer.toneMappingExposure = L(12);
+    _curTime.darkness = L(13);
+    // Lintasan matahari: terbit di timur (laut, +X), terbenam di barat (-X)
+    const dayT = (h - 6) / 12; // 0 saat 06.00, 1 saat 18.00
+    if (dayT > -0.08 && dayT < 1.08) {
+      const ang = Math.PI * Math.min(1, Math.max(0, dayT));
+      _activeSunOffset.set(Math.cos(ang) * 46, 6 + Math.sin(ang) * 36, 18);
+    } else {
+      _activeSunOffset.set(-18, 34, -22); // cahaya bulan
+    }
+    starField.visible = _curTime.darkness > 0.25;
+    starMat.opacity = 0.85 * Math.min(1, _curTime.darkness);
+    timeIdx = _curTime.darkness > 0.6 ? 2 : (h > 16.5 && h < 19.5 ? 1 : 0);
+    // Jam di HUD
+    const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
+    const ph = phaseName(h);
+    const iconEl = document.getElementById("time-icon");
+    const labelEl = document.getElementById("time-label");
+    if (iconEl) iconEl.textContent = ph[1];
+    if (labelEl) labelEl.textContent = ph[0] + " " + String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+    if (typeof grassUniforms !== "undefined") {
+      grassUniforms.uFogColor.value.copy(scene.fog.color);
+      grassUniforms.uFogDensity.value = scene.fog.density;
+    }
+  }
+  window._hkSetHour = function (h) { gameHour = ((h % 24) + 24) % 24; applyClock(); };
   function applyTimePreset(idx) {
-    const p = timePresets[idx];
-    scene.fog.color.setHex(p.fog);
-    const skyTints = [0xffffff, 0xffb380, 0x263f70];
-    skyMat.color.setHex(skyTints[idx] || 0xffffff);
-    sunLight.color.setHex(p.sunCol);
-    sunLight.intensity = p.sunInt;
-    hemiLight.color.setHex(p.hemiSky);
-    hemiLight.groundColor.setHex(p.hemiGnd);
-    hemiLight.intensity = p.hemiInt;
-    waterUniforms.uShallow.value.setHex(p.waterShallow);
-    waterUniforms.uDeep.value.setHex(p.waterDeep);
-    waterUniforms.uSkyColor.value.setHex(p.skyMid);
-    waterUniforms.uSunColor.value.setHex(p.sunCol);
-    windowMats.forEach((m) => m.color.setHex(p.windowGlow));
-    renderer.toneMappingExposure = p.exposure;
-    if (_sunOffsets[idx]) _activeSunOffset.copy(_sunOffsets[idx]);
-    document.getElementById("time-icon").textContent = p.icon;
-    document.getElementById("time-label").textContent = p.name;
+    // Kompatibilitas: 0=Siang, 1=Senja, 2=Malam -> lompat jamnya
+    gameHour = [12, 17.75, 21.5][idx] || 12;
+    applyClock();
     applyWeatherState();
   }
   function applyWeatherState() {
     const wp = weatherPresets[weatherIdx];
     const tp = timePresets[timeIdx];
-    const baseFog = (currentDim === "neon") ? 0.0062 : (currentDim === "park" ? 0.0038 : (currentDim === "town" ? 0.0032 : 0.0036));
+    const baseFog = (currentDim === "neon") ? 0.0062 : (currentDim === "park" ? 0.0038 : (currentDim === "town" ? 0.0032 : 0.0027));
     scene.fog.density = baseFog * wp.fogMul;
-    const baseSun = (currentDim === "neon") ? 1.25 : tp.sunInt;
+    const baseSun = (currentDim === "neon") ? 1.25 : _curTime.sunInt;
     sunLight.intensity = baseSun * wp.sunMul;
     if (wp.skyTint && currentDim !== "neon") {
       skyMat.color.setHex(wp.skyTint);
-    } else if (currentDim !== "neon") {
-      const skyTints = [0xffffff, 0xffb380, 0x263f70];
-      skyMat.color.setHex(skyTints[timeIdx] || 0xffffff);
     }
     rainLines.visible = (weatherIdx === 2);
     if (typeof grassUniforms !== 'undefined') {
@@ -3808,7 +3876,7 @@
     }
     if (typeof waterUniforms !== 'undefined') {
       if (wp.skyTint) waterUniforms.uSkyColor.value.setHex(wp.skyTint);
-      else waterUniforms.uSkyColor.value.setHex(tp.skyMid);
+      else waterUniforms.uSkyColor.value.setHex(_curTime.skyMid);
     }
     document.getElementById("weather-icon").textContent = wp.icon;
     document.getElementById("weather-label").textContent = wp.name;
@@ -3824,9 +3892,11 @@
   document.getElementById("btn-time").addEventListener("click", (e) => {
     e.stopPropagation();
     initAudio();
-    timeIdx = (timeIdx + 1) % timePresets.length;
-    applyTimePreset(timeIdx);
-    showToast("Waktu: " + timePresets[timeIdx].name);
+    const stops = [6.5, 12, 17.75, 21.5];
+    const next = stops.find((st) => st > gameHour + 0.05);
+    gameHour = next !== undefined ? next : stops[0];
+    applyClock();
+    showToast("Waktu: " + phaseName(gameHour)[0]);
   });
   if (btnGfx) btnGfx.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -4038,6 +4108,8 @@
   function tick(now) {
     rafId = requestAnimationFrame(tick);
     const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000)) || 0;
+    gameHour = (gameHour + dt / 45) % 24; // 1 jam game = 45 detik
+    applyClock();
     lastT = now;
     const elapsed = now * 0.001;
 
@@ -4645,7 +4717,8 @@
 
   window.onload = function () {
     onResize();
-    applyTimePreset(0);
+    applyClock();
+    applyWeatherState();
     showToast("Selamat datang di Sunny Shore!");
     if (rafId) cancelAnimationFrame(rafId);
     lastT = performance.now();
