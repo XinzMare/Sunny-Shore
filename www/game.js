@@ -522,10 +522,26 @@
     }
     return Math.sqrt(minD2);
   }
+  // Geser titik keluar koridor rel (kereta lebarnya ~2 m, ballast ~4 m)
+  // supaya tiang/benda tidak lagi tertimpa rel atau tertabrak kereta.
+  function clearOfRail(x, z, minDist) {
+    minDist = minDist || 2.7;
+    let best = null, minD2 = 1e9;
+    for (let i = 0; i < railSamples.length; i++) {
+      const sm = railSamples[i];
+      const dx = x - sm.x, dz = z - sm.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD2) { minD2 = d2; best = sm; }
+    }
+    const d = Math.sqrt(minD2);
+    if (!best || d >= minDist) return [x, z];
+    if (d < 0.001) return [best.x - minDist, z];
+    return [best.x + (x - best.x) / d * minDist, best.z + (z - best.z) / d * minDist];
+  }
 
   // Procedural stylized ground texture (zero noise mud, clean painterly strokes)
   function createTerrainMesh() {
-    const geo = new THREE.PlaneGeometry(380, 440, 132, 150);
+    const geo = new THREE.PlaneGeometry(380, 440, 176, 204);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -535,6 +551,9 @@
     const cPathEdge = new THREE.Color(0x8e6f3b);
     const cGrass = new THREE.Color(0x3b8f2b);
     const cGrassSun = new THREE.Color(0x5db834);
+    const cGrassDry = new THREE.Color(0x8fae3f);
+    const cRock = new THREE.Color(0x8d8378);
+    const cRockDark = new THREE.Color(0x6f665c);
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -554,8 +573,20 @@
         const t = Math.min(1, Math.max(0, (-dx - 0.5) / 3.7));
         cTmp.copy(cSand).lerp(cGrass, Math.pow(t, 1.8));
       } else {
+        // Variasi rumput multi-skala supaya bukit tidak polos/bercorak besar
         const n = 0.5 + 0.5 * Math.sin(x * 0.14 + z * 0.11);
-        cTmp.copy(cGrass).lerp(cGrassSun, n * 0.7);
+        const n2 = 0.5 + 0.5 * Math.sin(x * 0.55 - z * 0.42 + Math.sin(z * 0.23) * 2.1);
+        const n3 = 0.5 + 0.5 * Math.sin(x * 1.7 + z * 1.35);
+        cTmp.copy(cGrass).lerp(cGrassSun, n * 0.55 + n2 * 0.25);
+        cTmp.lerp(cGrassDry, Math.max(0, n2 - 0.62) * 0.55);
+        cTmp.offsetHSL(0, 0, (n3 - 0.5) * 0.035);
+        // Lereng curam & dataran tinggi jadi batuan, bukan rumput hijau rata
+        const slope = Math.max(
+          Math.abs(getTerrainHeight(x + 1.6, z) - y),
+          Math.abs(getTerrainHeight(x, z + 1.6) - y)) / 1.6;
+        const rockT = Math.min(1, Math.max(0, (slope - 0.34) / 0.55));
+        if (rockT > 0) cTmp.lerp(n2 > 0.5 ? cRock : cRockDark, rockT * 0.85);
+        if (y > 7) cTmp.lerp(cRock, Math.min(0.45, (y - 7) / 26));
       }
 
       // Cozy dirt road curving along coastline
@@ -586,18 +617,19 @@
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     const tc = document.createElement("canvas");
-    tc.width = 128; tc.height = 128;
+    tc.width = 256; tc.height = 256;
     const tctx = tc.getContext("2d");
     tctx.fillStyle = "#f4f4f4";
-    tctx.fillRect(0, 0, 128, 128);
-    for (let i = 0; i < 220; i++) {
-      const a = 0.03 + Math.random() * 0.06;
-      tctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(80,100,60,${a})`;
-      tctx.fillRect(Math.random() * 128, Math.random() * 128, 4 + Math.random() * 12, 2 + Math.random() * 4);
+    tctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 2600; i++) {
+      const a = 0.03 + Math.random() * 0.07;
+      tctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(70,95,55,${a})`;
+      tctx.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 3, 1 + Math.random() * 5);
     }
     const tTex = new THREE.CanvasTexture(tc);
     tTex.wrapS = tTex.wrapT = THREE.RepeatWrapping;
-    tTex.repeat.set(18, 22);
+    tTex.repeat.set(72, 84);
+    tTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
     tTex.encoding = THREE.sRGBEncoding;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tTex });
     const mesh = new THREE.Mesh(geo, mat);
@@ -1642,7 +1674,7 @@
 
     // Coastal rocks
     const rockPos = [
-      [-1.5, -18, 0.7], [-2.2, -19.2, 0.45], [-0.8, 16, 0.6],
+      [0.6, -18, 0.7], [0.2, -20.5, 0.45], [1.2, 16, 0.6],
       [-14.5, -5.0, 0.55], [-6.5, 22, 0.8]
     ];
     const rockGeo = new THREE.DodecahedronGeometry(0.9, 0);
@@ -1738,6 +1770,7 @@
     for (let z = -14; z <= 12; z += 2.2) {
       if (z > -2.5 && z < 4.5) continue; // opening to cottage & beach
       const x = pathCenterX(z) - 2.35;
+      if (distToRail(x, z) < 2.7) continue; // jangan sampai pagar menimpa rel
       pts.push([x, z]);
       fenceBoxes.push({ xMin: x - 0.32, xMax: x + 0.32, zMin: z - 0.22, zMax: z + 2.22 });
     }
@@ -1836,17 +1869,39 @@
   })();
 
   // Distant Stylized Coastal Hills / Cliffs (horizon framing like open-world RPG)
+  const peakList = [];
   (function buildDistantPeaks() {
-    const mMat = new THREE.MeshLambertMaterial({ color: 0x6ea68a });
     const peaks = [
-      [-48, -68, 22, 19], [-18, -76, 18, 15], [14, -84, 24, 12],
+      [-48, -68, 22, 19], [-34, -92, 15, 16], [14, -84, 24, 12],
       [-55, 58, 24, 16], [-32, -45, 16, 11], [62, -60, 20, 10]
     ];
+    const cLow = new THREE.Color(0x4e9a44), cMid = new THREE.Color(0x7d9a5e);
+    const cRockP = new THREE.Color(0x8d8378), cSnow = new THREE.Color(0xf4f8fb);
+    const cTmpP = new THREE.Color();
     peaks.forEach(([px, pz, r, h]) => {
-      const peak = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), mMat);
+      const geo = new THREE.ConeGeometry(r, h, 26, 5);
+      const pos = geo.attributes.position;
+      const cols = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const vy = pos.getY(i), vx = pos.getX(i), vz = pos.getZ(i);
+        const t = (vy + h / 2) / h; // 0 kaki .. 1 puncak
+        const n = 0.5 + 0.5 * Math.sin(Math.atan2(vz, vx) * 7 + t * 9);
+        if (t < 0.45) cTmpP.copy(cLow).lerp(cMid, t / 0.45);
+        else if (t < 0.78) cTmpP.copy(cMid).lerp(cRockP, (t - 0.45) / 0.33);
+        else cTmpP.copy(cRockP).lerp(cSnow, (t - 0.78) / 0.22);
+        cTmpP.offsetHSL(0, 0, (n - 0.5) * 0.05);
+        cols[i * 3] = cTmpP.r; cols[i * 3 + 1] = cTmpP.g; cols[i * 3 + 2] = cTmpP.b;
+      }
+      geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+      const peak = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+      const baseY = h * 0.42 - 1.5 - h / 2;
       peak.position.set(px, h * 0.42 - 1.5, pz);
       peak.rotation.y = px * 0.1;
+      peak.castShadow = true; peak.receiveShadow = true;
       beachWorld.add(peak);
+      peakList.push({ x: px, z: pz, r: r, h: h, baseY: baseY });
+      // Bukit solid: pemain tidak bisa menembus lerengnya
+      if (px < 0) circleColliders.push({ x: px, z: pz, r: r * 0.68 });
     });
   })();
 
@@ -1921,10 +1976,10 @@
   // Warm Path Lantern Posts leading from Cottage -> Pier -> Shrine
   (function buildPathLanterns() {
     const lCoords = [
-      [pathCenterX(6.0) + 1.8, 6.0],
-      [pathCenterX(-1.5) + 1.8, -1.5],
-      [pathCenterX(-9.0) + 1.8, -9.0],
-      [pathCenterX(-15.5) + 1.8, -15.5],
+      clearOfRail(pathCenterX(6.0) - 1.8, 6.0),
+      clearOfRail(pathCenterX(-1.5) - 1.8, -1.5),
+      clearOfRail(pathCenterX(-9.0) - 1.8, -9.0),
+      clearOfRail(pathCenterX(-15.5) - 1.8, -15.5),
       [shorelineX(-5.5) - 2.2, -5.5]
     ];
     lCoords.forEach(([lx, lz]) => {
@@ -1997,7 +2052,7 @@
   })();
 
   // Interactive Golden Treasure Chest near the Shrine!
-  const chestPos = { x: -4.2, z: -15.8 };
+  const chestPos = { x: -5.6, z: -15.8 };
   const chestGroup = new THREE.Group();
   let chestOpened = false;
   (function buildChest() {
@@ -2053,7 +2108,7 @@
   })();
 
   // 2. Cozy Beachside Campfire with Firewood, Benches & Animated Flame!
-  const campPos = { x: shorelineX(10.5) - 4.8, z: 10.5 };
+  const campPos = { x: shorelineX(10.5) - 3.2, z: 10.5 };
   let campFlameA = null, campFlameB = null, campLight = null;
   (function buildCampfire() {
     const cg = new THREE.Group();
@@ -2813,6 +2868,7 @@
     const sx = shorelineX(z);
     const x = sx - 3.8 - Math.random() * 24.0;
     if (Math.abs(x - pathCenterX(z)) < 1.8) continue;
+    if (distToRail(x, z) < 2.4) continue;
     if (Math.abs(x - cottage.x) < 4.5 && Math.abs(z - cottage.z) < 3.6) continue;
     if (Math.hypot(x - beachPortalPos.x, z - beachPortalPos.z) < 2.6) continue;
     const y = getTerrainHeight(x, z);
@@ -3687,6 +3743,21 @@
             if (nextX >= b.xMin && nextX <= b.xMax && nextZ >= b.zMin && nextZ <= b.zMax) { blocked = true; break; }
           }
         }
+        // Bukit solid: lereng lebih curam dari ~46 derajat tidak bisa
+        // didaki sambil jalan (coba geser menyamping supaya tetap bisa
+        // menyusuri kaki bukit, bukan berhenti total).
+        if (!blocked && state.grounded && !onPierXZ && !onLHBridge && !onLHIsland) {
+          const curH = getTerrainHeight(player.position.x, player.position.z);
+          const tooSteep = (tx, tz) => {
+            const step = Math.hypot(tx - player.position.x, tz - player.position.z);
+            return step > 0.001 && (getTerrainHeight(tx, tz) - curH) / step > 1.05;
+          };
+          if (tooSteep(nextX, nextZ)) {
+            if (!tooSteep(nextX, player.position.z)) nextZ = player.position.z;
+            else if (!tooSteep(player.position.x, nextZ)) nextX = player.position.x;
+            else blocked = true;
+          }
+        }
       }
       if (!blocked) {
         player.position.x = nextX;
@@ -4024,7 +4095,14 @@
     let camY = pivotY + Math.sin(state.camPitch) * state.camDist;
     const camZ = pivotZ + Math.cos(state.camYaw) * Math.cos(state.camPitch) * state.camDist;
     // Prevent camera from dipping below sand, hills, or ocean surface
-    const minCamY = (currentDim === 'neon' ? NEON_ROAD_Y : (currentDim === 'town' ? TOWN_ROAD_Y : Math.max(0.18, getTerrainHeight(camX, camZ)))) + 0.45;
+    let minCamY = (currentDim === 'neon' ? NEON_ROAD_Y : (currentDim === 'town' ? TOWN_ROAD_Y : Math.max(0.18, getTerrainHeight(camX, camZ)))) + 0.45;
+    if (currentDim === 'beach') {
+      for (let i = 0; i < peakList.length; i++) {
+        const pk = peakList[i];
+        const pd = Math.hypot(camX - pk.x, camZ - pk.z);
+        if (pd < pk.r) minCamY = Math.max(minCamY, pk.baseY + pk.h * (1 - pd / pk.r) + 0.45);
+      }
+    }
     if (camY < minCamY) camY = minCamY;
     camera.position.set(camX, camY, camZ);
     const _targetFov = (typeof smoothMag !== 'undefined' && smoothMag > 0.75) ? 56.0 : ((state.dashTimer > 0) ? 58.0 : 52.0);
@@ -4113,6 +4191,7 @@
       const fz = Math.sin(ang) * ring * 0.82 - 1.5;
       // Keep well clear of spawn walk path & water edge
       if (fx > 6.5 || Math.hypot(fx, fz) < 2.6) continue;
+      if (distToRail(fx, fz) < 2.6) continue;
       flowerCoords.push({ x: fx, z: fz, col: flowerPalette[i % flowerPalette.length], sc: 0.78 + (i % 4) * 0.14 });
     }
     const flGeo = new THREE.DodecahedronGeometry(0.16, 0);
@@ -4133,7 +4212,7 @@
 
     // 2. Warm Paper Lantern Posts flanking spawn approach toward cottage & portal
     const lPostCoords = [
-      { x: -3.2, z: 2.2 },
+      { x: -5.6, z: 2.2 },
       { x: -7.8, z: -0.4 },
       { x: -13.5, z: -1.1 },
       { x: 2.6, z: -2.8 }
@@ -4158,10 +4237,11 @@
       halo.scale.set(1.6, 1.6, 1);
       grp.add(halo);
       beachWorld.add(grp);
+      circleColliders.push({ x: lp.x, z: lp.z, r: 0.32 });
     });
 
     // 3. Wooden Directional Signpost near spawn pointing to Sakura Hills Portal
-    const spX = -3.8, spZ = -0.2;
+    const spX = -5.4, spZ = -0.2;
     const spY = getTerrainHeight(spX, spZ);
     const signGrp = new THREE.Group();
     signGrp.position.set(spX, spY, spZ);
@@ -4172,6 +4252,7 @@
     const b2 = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.26, 0.08), new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }));
     b2.position.set(0.38, 1.28, 0.05); b2.rotation.y = -0.1; signGrp.add(b2);
     beachWorld.add(signGrp);
+    circleColliders.push({ x: spX, z: spZ, r: 0.34 });
   })();
 
   // ------------------------------------------------------------------
