@@ -206,7 +206,7 @@
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.94;
+  renderer.toneMappingExposure = 1.02;
   // Critical Mali-G52 MC2 / Android WebView fix: force mat4 uniform array skinning (88 vec4s for 22 bones)
   // instead of OES_texture_float vertex boneTexture, which silently draws 0 pixels on several mobile GPUs!
   // JANGAN matikan floatVertexTextures: skinning karakter (bone texture)
@@ -216,26 +216,26 @@
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.2, 260);
-  scene.fog = new THREE.FogExp2(0x78c4fa, 0.0036);
+  scene.fog = new THREE.FogExp2(0x9fd4f7, 0.0027);
 
-  const hemiLight = new THREE.HemisphereLight(0x6ec4ff, 0x4c7c2c, 0.54);
+  const hemiLight = new THREE.HemisphereLight(0x8fd0ff, 0x6fae4e, 0.66);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xffe1a0, 1.25);
+  const sunLight = new THREE.DirectionalLight(0xffe7b8, 1.12);
   sunLight.position.set(28, 36, 18);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.width = 1024;
-  sunLight.shadow.mapSize.height = 1024;
+  sunLight.shadow.mapSize.width = 2048;
+  sunLight.shadow.mapSize.height = 2048;
   sunLight.shadow.camera.near = 2;
   sunLight.shadow.camera.far = 120;
-  const d = 36;
+  const d = 30;
   sunLight.shadow.camera.left = -d;
   sunLight.shadow.camera.right = d;
   sunLight.shadow.camera.top = d;
   sunLight.shadow.camera.bottom = -d;
   sunLight.shadow.bias = -0.0004;
-  if ("normalBias" in sunLight.shadow) sunLight.shadow.normalBias = 0.035;
-  sunLight.shadow.radius = 2.2;
+  if ("normalBias" in sunLight.shadow) sunLight.shadow.normalBias = 0.06;
+  sunLight.shadow.radius = 4.5;
   scene.add(sunLight);
   scene.add(sunLight.target);
   // Active Sun Offset Vector synced with time-of-day presets (Siang / Senja / Malam)
@@ -456,15 +456,23 @@
       h = -Math.min(2.8, dx * 0.18 + dx * dx * 0.004);
     } else {
       const landDist = -dx;
-      // Gentle rise from wet sand to grassy meadow
-      h = Math.min(1.15, landDist * 0.14) + Math.max(0, (landDist - 12) * 0.055);
+      // Gentle rise from wet sand to grassy meadow (jenuh, bukan linear terus)
+      h = Math.min(1.15, landDist * 0.14) + Math.min(2.0, Math.max(0, (landDist - 12) * 0.045));
       // Soft rolling meadow undulation away from cottage flat pad
       const distCottage = Math.hypot(x + 9.2, z - 2.0);
       const flatMask = Math.min(1, Math.max(0, (distCottage - 5.5) / 5.0));
       h += (Math.sin(x * 0.085) * Math.cos(z * 0.075) * 0.45) * flatMask;
-      // Distant gentle hills
-      if (landDist > 26) {
-        h += Math.pow((landDist - 26) * 0.16, 1.45) * (0.65 + 0.35 * Math.sin(z * 0.08));
+      // Bukit-bukit landai di area main: naik perlahan lalu jenuh di
+      // ketinggian wajar, dengan undulasi multi-skala supaya terasa
+      // seperti perbukitan alami, bukan dinding. Gunung sungguhan
+      // hanya ada sebagai latar jauh (geometri prosedural di bawah).
+      if (landDist > 24) {
+        const t = landDist - 24;
+        const saturate = 1 - Math.exp(-t / 42);
+        const rolling = 0.78 + 0.22 * Math.sin(z * 0.045 + 1.3) * Math.cos(x * 0.03);
+        h += 5.6 * saturate * rolling;
+        h += (Math.sin(x * 0.045 + z * 0.02) * Math.cos(z * 0.05) * 0.32 +
+              Math.sin((x + z) * 0.021) * 0.42) * saturate;
       }
       // (Neighborhood Diorama moved to its own dedicated Sakura Hills dimension!)
     }
@@ -579,7 +587,7 @@
         const n3 = 0.5 + 0.5 * Math.sin(x * 1.7 + z * 1.35);
         cTmp.copy(cGrass).lerp(cGrassSun, n * 0.55 + n2 * 0.25);
         cTmp.lerp(cGrassDry, Math.max(0, n2 - 0.62) * 0.55);
-        cTmp.offsetHSL(0, 0, (n3 - 0.5) * 0.035);
+        cTmp.offsetHSL(0, 0, (n3 - 0.5) * 0.018);
         // Lereng curam & dataran tinggi jadi batuan, bukan rumput hijau rata
         const slope = Math.max(
           Math.abs(getTerrainHeight(x + 1.6, z) - y),
@@ -619,16 +627,23 @@
     const tc = document.createElement("canvas");
     tc.width = 256; tc.height = 256;
     const tctx = tc.getContext("2d");
-    tctx.fillStyle = "#f4f4f4";
+    tctx.fillStyle = "#f6f6f2";
     tctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 2600; i++) {
-      const a = 0.03 + Math.random() * 0.07;
-      tctx.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(70,95,55,${a})`;
-      tctx.fillRect(Math.random() * 256, Math.random() * 256, 1 + Math.random() * 3, 1 + Math.random() * 5);
+    // Sapuan bulat lembut seperti cat air — tanpa piksel kotak/gerigi
+    for (let i = 0; i < 900; i++) {
+      const a = 0.025 + Math.random() * 0.05;
+      const r = 3 + Math.random() * 9;
+      const gx = Math.random() * 256, gy = Math.random() * 256;
+      const grad = tctx.createRadialGradient(gx, gy, 0, gx, gy, r);
+      const col = Math.random() > 0.5 ? "255,255,255" : "96,128,72";
+      grad.addColorStop(0, `rgba(${col},${a})`);
+      grad.addColorStop(1, `rgba(${col},0)`);
+      tctx.fillStyle = grad;
+      tctx.beginPath(); tctx.arc(gx, gy, r, 0, Math.PI * 2); tctx.fill();
     }
     const tTex = new THREE.CanvasTexture(tc);
     tTex.wrapS = tTex.wrapT = THREE.RepeatWrapping;
-    tTex.repeat.set(72, 84);
+    tTex.repeat.set(46, 54);
     tTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
     tTex.encoding = THREE.sRGBEncoding;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, map: tTex });
@@ -1202,6 +1217,26 @@
 
   // Shared stylized painterly textures (lightweight 64-128px CanvasTextures for Helio G88)
   const _maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
+  // Semua tekstur dunia dongeng: filter linear + mipmap + anisotropi,
+  // supaya tidak ada gerigi/aliasing saat dilihat miring atau jauh.
+  function softTexture(c, rx, ry) {
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (rx) t.repeat.set(rx, ry || rx);
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = _maxAniso;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  function softBlob(ctx, x, y, r, col, a) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${col},${a})`);
+    g.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
   function makeStoneTexture() {
     const c = document.createElement("canvas");
     c.width = 512; c.height = 512;
@@ -1216,7 +1251,9 @@
         const shade = 178 + Math.floor(Math.random() * 34);
         const warm = Math.floor(Math.random() * 14);
         ctx.fillStyle = `rgb(${shade + warm}, ${shade + 2}, ${shade - 18})`;
-        ctx.fillRect(x + off + 2, r * rh + 2, bw - 4, rh - 4);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x + off + 2, r * rh + 2, bw - 4, rh - 4, 9); else ctx.rect(x + off + 2, r * rh + 2, bw - 4, rh - 4);
+        ctx.fill();
         // Top highlight bevel
         ctx.fillStyle = "rgba(255,250,238,0.28)";
         ctx.fillRect(x + off + 2, r * rh + 2, bw - 4, 4);
@@ -1247,8 +1284,8 @@
     ctx.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 420; i++) {
       const a = 0.04 + Math.random() * 0.06;
-      ctx.fillStyle = (i % 2 === 0) ? `rgba(120,104,88,${a})` : `rgba(255,252,246,${a + 0.04})`;
-      ctx.fillRect(Math.random() * 256, Math.random() * 256, 6 + Math.random() * 14, 3 + Math.random() * 6);
+      softBlob(ctx, Math.random() * 256, Math.random() * 256, 7 + Math.random() * 16,
+        (i % 2 === 0) ? "150,132,112" : "255,252,246", a + 0.03);
     }
     // Subtle vertical rain-weathering gradient at bottom
     const g = ctx.createLinearGradient(0, 0, 0, 256);
@@ -1386,73 +1423,92 @@
   const sharedCyberTex = makeCyberFacadeTextures();
   function makeTerracottaTexture() {
     const c = document.createElement("canvas");
-    c.width = 64; c.height = 64;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#9c4d35";
-    ctx.fillRect(0, 0, 64, 64);
-    for (let y = 0; y < 64; y += 8) {
-      ctx.fillStyle = y % 16 === 0 ? "#b05a3e" : "#8a412c";
-      ctx.fillRect(0, y, 64, 7);
-      ctx.fillStyle = "#662d1e";
-      ctx.fillRect(0, y + 7, 64, 1);
-      for (let x = (y % 16 === 0 ? 0 : 8); x < 64; x += 16) ctx.fillRect(x, y, 1, 8);
+    ctx.fillStyle = "#a8563c";
+    ctx.fillRect(0, 0, 256, 256);
+    // Genteng sisik membulat berbaris, gradasi lembut tiap keping
+    const rowH = 36, tileW = 42;
+    for (let row = -1; row < 8; row++) {
+      const y = row * rowH;
+      const off = (row % 2) * (tileW / 2);
+      for (let x = -tileW; x < 256 + tileW; x += tileW) {
+        const g = ctx.createLinearGradient(x + off, y, x + off, y + rowH + 14);
+        g.addColorStop(0, "#c26a48");
+        g.addColorStop(0.75, "#a8563c");
+        g.addColorStop(1, "#8a4230");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(x + off + 2, y);
+        ctx.lineTo(x + off + tileW - 2, y);
+        ctx.lineTo(x + off + tileW - 2, y + rowH - 8);
+        ctx.quadraticCurveTo(x + off + tileW / 2, y + rowH + 12, x + off + 2, y + rowH - 8);
+        ctx.closePath(); ctx.fill();
+        softBlob(ctx, x + off + tileW * 0.35, y + 8, 13, "255,214,178", 0.20);
+      }
     }
-    const t = new THREE.CanvasTexture(c);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(3, 2);
-    t.encoding = THREE.sRGBEncoding;
-    return t;
+    return softTexture(c, 3, 2);
   }
   function makeBarkTexture() {
     const c = document.createElement("canvas");
-    c.width = 64; c.height = 64;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#754d32";
-    ctx.fillRect(0, 0, 64, 64);
-    for (let x = 0; x < 64; x += 6) {
-      ctx.fillStyle = x % 12 === 0 ? "#5e3c26" : "#85583a";
-      ctx.fillRect(x, 0, 2 + (x % 3), 64);
+    const g = ctx.createLinearGradient(0, 0, 256, 0);
+    g.addColorStop(0, "#7d5638"); g.addColorStop(0.5, "#8a6242"); g.addColorStop(1, "#7d5638");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 256);
+    // Alur kulit kayu bergelombang lembut, bukan garis lurus keras
+    for (let i = 0; i < 26; i++) {
+      const x = (i / 26) * 256 + Math.random() * 6;
+      ctx.strokeStyle = i % 2 ? "rgba(94,62,38,0.35)" : "rgba(168,122,82,0.32)";
+      ctx.lineWidth = 3 + Math.random() * 5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x, -10);
+      for (let y = 0; y <= 256; y += 32) {
+        ctx.quadraticCurveTo(x + Math.sin(y * 0.05 + i) * 7, y + 16, x + Math.sin((y + 32) * 0.05 + i) * 7, y + 32);
+      }
+      ctx.stroke();
     }
-    const t = new THREE.CanvasTexture(c);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.encoding = THREE.sRGBEncoding;
-    return t;
+    for (let i = 0; i < 40; i++) softBlob(ctx, Math.random() * 256, Math.random() * 256, 8 + Math.random() * 16, "70,46,28", 0.10);
+    return softTexture(c, 1, 1);
   }
   function makeFoliageTexture() {
     const c = document.createElement("canvas");
-    c.width = 64; c.height = 64;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#68bd44";
-    ctx.fillRect(0, 0, 64, 64);
-    for (let i = 0; i < 48; i++) {
-      ctx.fillStyle = i % 3 === 0 ? "rgba(170,235,105,0.45)" : "rgba(55,115,38,0.38)";
-      ctx.beginPath();
-      ctx.arc(Math.random() * 64, Math.random() * 64, 4 + Math.random() * 7, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.fillStyle = "#6fbc4a";
+    ctx.fillRect(0, 0, 256, 256);
+    // Rumpun daun membulat seperti awan hijau
+    for (let i = 0; i < 240; i++) {
+      const x = Math.random() * 256, y = Math.random() * 256, r = 10 + Math.random() * 26;
+      const col = i % 3 === 0 ? "186,238,128" : (i % 3 === 1 ? "84,158,58" : "120,205,84");
+      softBlob(ctx, x, y, r, col, 0.30);
     }
-    const t = new THREE.CanvasTexture(c);
-    t.encoding = THREE.sRGBEncoding;
-    return t;
+    for (let i = 0; i < 90; i++) {
+      softBlob(ctx, Math.random() * 256, Math.random() * 256, 4 + Math.random() * 7, "226,255,190", 0.35);
+    }
+    return softTexture(c, 1, 1);
   }
   function makeSailTexture() {
     const c = document.createElement("canvas");
-    c.width = 64; c.height = 128;
+    c.width = 256; c.height = 512;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#fbf0dc";
-    ctx.fillRect(0, 0, 64, 128);
-    ctx.strokeStyle = "#8a5a3a";
+    const g = ctx.createLinearGradient(0, 0, 256, 0);
+    g.addColorStop(0, "#f3e4c8"); g.addColorStop(0.5, "#fdf6e3"); g.addColorStop(1, "#f3e4c8");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 512);
+    ctx.strokeStyle = "rgba(150,104,66,0.55)";
+    ctx.lineWidth = 5; ctx.lineCap = "round";
+    for (let y = 64; y < 512; y += 88) {
+      ctx.beginPath(); ctx.moveTo(6, y); ctx.quadraticCurveTo(128, y + 10, 250, y); ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(170,128,88,0.20)";
     ctx.lineWidth = 3;
-    for (let y = 16; y < 128; y += 22) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(64, y); ctx.stroke();
+    for (let x = 32; x < 256; x += 32) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.quadraticCurveTo(x + 6, 256, x, 512); ctx.stroke();
     }
-    ctx.strokeStyle = "rgba(160,130,90,0.22)";
-    ctx.lineWidth = 1;
-    for (let x = 8; x < 64; x += 8) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 128); ctx.stroke();
-    }
-    const t = new THREE.CanvasTexture(c);
-    t.encoding = THREE.sRGBEncoding;
-    return t;
+    return softTexture(c, 1, 1);
   }
 
   const sharedStoneTex = makeStoneTexture();
@@ -1695,20 +1751,36 @@
   // Wood texture helper for pier, fence & props
   function makeWoodTexture() {
     const c = document.createElement("canvas");
-    c.width = 64; c.height = 64;
+    c.width = 256; c.height = 256;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "#8c613d";
-    ctx.fillRect(0, 0, 64, 64);
-    for (let y = 0; y < 64; y += 8) {
-      ctx.fillStyle = y % 16 === 0 ? "#9c6d45" : "#7c5434";
-      ctx.fillRect(0, y, 64, 7);
-      ctx.fillStyle = "#5c3c24";
-      ctx.fillRect(0, y + 7, 64, 1);
+    ctx.fillStyle = "#96683f";
+    ctx.fillRect(0, 0, 256, 256);
+    // Papan kayu dengan serat bergelombang dan tepi membulat
+    const plankH = 64;
+    for (let row = 0; row < 4; row++) {
+      const y = row * plankH;
+      const g = ctx.createLinearGradient(0, y, 0, y + plankH);
+      g.addColorStop(0, row % 2 ? "#a17145" : "#9a6a40");
+      g.addColorStop(0.85, row % 2 ? "#8f6238" : "#875c34");
+      g.addColorStop(1, "#75502c");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, y, 256, plankH);
+      for (let i = 0; i < 7; i++) {
+        const gy = y + 8 + i * 8 + Math.random() * 3;
+        ctx.strokeStyle = i % 2 ? "rgba(110,74,42,0.30)" : "rgba(196,152,104,0.28)";
+        ctx.lineWidth = 2.2; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(-6, gy);
+        for (let x = 0; x <= 256; x += 64) ctx.quadraticCurveTo(x + 32, gy + Math.sin(x * 0.05 + i * 2 + row) * 3.5, x + 64, gy);
+        ctx.stroke();
+      }
+      // Mata kayu sesekali
+      if (row % 2 === 0) {
+        const kx = 50 + row * 70, ky = y + 32;
+        softBlob(ctx, kx, ky, 13, "96,62,34", 0.55);
+        softBlob(ctx, kx, ky, 6, "70,44,24", 0.6);
+      }
     }
-    const tex = new THREE.CanvasTexture(c);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.encoding = THREE.sRGBEncoding;
-    return tex;
+    return softTexture(c, 1, 1);
   }
   const sharedWoodTex = makeWoodTexture();
   sharedWoodTex.anisotropy = _maxAniso;
@@ -1868,40 +1940,74 @@
     beachWorld.add(flowers);
   })();
 
-  // Distant Stylized Coastal Hills / Cliffs (horizon framing like open-world RPG)
+  // ------------------------------------------------------------------
+  // Gunung latar belakang: geometri prosedural bergerigi (ridge noise)
+  // jauh di luar area main. Di area main hanya ada bukit landai dari
+  // terrain; gunung ini murni pemandangan horizon, tanpa collider.
+  // ------------------------------------------------------------------
   const peakList = [];
-  (function buildDistantPeaks() {
-    const peaks = [
-      [-48, -68, 22, 19], [-34, -92, 15, 16], [14, -84, 24, 12],
-      [-55, 58, 24, 16], [-32, -45, 16, 11], [62, -60, 20, 10]
-    ];
-    const cLow = new THREE.Color(0x4e9a44), cMid = new THREE.Color(0x7d9a5e);
+  (function buildBackgroundMountains() {
+    // Deterministik supaya bentuknya sama setiap dimuat
+    function hash(n) { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); }
+    function ridgeNoise(a, seed) {
+      return Math.sin(a * 3 + seed) * 0.45 + Math.sin(a * 7 + seed * 1.7) * 0.30 +
+             Math.sin(a * 13 + seed * 2.3) * 0.17 + Math.sin(a * 23 + seed * 3.1) * 0.08;
+    }
+    const cLow = new THREE.Color(0x4e9a44), cMid = new THREE.Color(0x6f9a63);
     const cRockP = new THREE.Color(0x8d8378), cSnow = new THREE.Color(0xf4f8fb);
     const cTmpP = new THREE.Color();
-    peaks.forEach(([px, pz, r, h]) => {
-      const geo = new THREE.ConeGeometry(r, h, 26, 5);
-      const pos = geo.attributes.position;
-      const cols = new Float32Array(pos.count * 3);
-      for (let i = 0; i < pos.count; i++) {
-        const vy = pos.getY(i), vx = pos.getX(i), vz = pos.getZ(i);
-        const t = (vy + h / 2) / h; // 0 kaki .. 1 puncak
-        const n = 0.5 + 0.5 * Math.sin(Math.atan2(vz, vx) * 7 + t * 9);
-        if (t < 0.45) cTmpP.copy(cLow).lerp(cMid, t / 0.45);
-        else if (t < 0.78) cTmpP.copy(cMid).lerp(cRockP, (t - 0.45) / 0.33);
-        else cTmpP.copy(cRockP).lerp(cSnow, (t - 0.78) / 0.22);
-        cTmpP.offsetHSL(0, 0, (n - 0.5) * 0.05);
-        cols[i * 3] = cTmpP.r; cols[i * 3 + 1] = cTmpP.g; cols[i * 3 + 2] = cTmpP.b;
+    function mountainGeo(r, h, seed) {
+      const radial = 72, rings = 14;
+      const positions = [], colors = [], indices = [];
+      for (let j = 0; j <= rings; j++) {
+        const t = j / rings;               // 0 kaki .. 1 puncak
+        const y = t * h;
+        // Profil kerucut melengkung: kaki lebar landai, puncak runcing
+        const baseR = r * Math.pow(1 - t, 0.78);
+        for (let i = 0; i <= radial; i++) {
+          const a = (i / radial) * Math.PI * 2;
+          // Gerigi punggungan: radius & tinggi dimodulasi noise sudut,
+          // makin kuat di tengah lereng, hilang di kaki dan puncak
+          const ridge = ridgeNoise(a, seed);
+          const amp = Math.sin(Math.min(1, t * 1.15) * Math.PI);
+          const rr = baseR * (1 + ridge * 0.30 * amp);
+          const yy = y + ridge * h * 0.055 * amp;
+          positions.push(Math.cos(a) * rr, yy, Math.sin(a) * rr);
+          const shade = 0.5 + 0.5 * ridge;
+          if (t < 0.42) cTmpP.copy(cLow).lerp(cMid, t / 0.42);
+          else if (t < 0.74) cTmpP.copy(cMid).lerp(cRockP, (t - 0.42) / 0.32);
+          else cTmpP.copy(cRockP).lerp(cSnow, Math.min(1, (t - 0.74) / 0.20 + shade * 0.12));
+          cTmpP.offsetHSL(0, 0, (shade - 0.5) * 0.055);
+          colors.push(cTmpP.r, cTmpP.g, cTmpP.b);
+        }
       }
-      geo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
-      const peak = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
-      const baseY = h * 0.42 - 1.5 - h / 2;
-      peak.position.set(px, h * 0.42 - 1.5, pz);
-      peak.rotation.y = px * 0.1;
-      peak.castShadow = true; peak.receiveShadow = true;
-      beachWorld.add(peak);
-      peakList.push({ x: px, z: pz, r: r, h: h, baseY: baseY });
-      // Bukit solid: pemain tidak bisa menembus lerengnya
-      if (px < 0) circleColliders.push({ x: px, z: pz, r: r * 0.68 });
+      for (let j = 0; j < rings; j++) {
+        for (let i = 0; i < radial; i++) {
+          const a = j * (radial + 1) + i, b = a + radial + 1;
+          indices.push(a, b, a + 1, b, b + 1, a + 1);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      return geo;
+    }
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    // [x, z, radius, tinggi] — semua jauh di luar area main & rel
+    const ranges = [
+      [-185, -120, 85, 52], [-205, -30, 95, 62], [-195, 70, 88, 55], [-170, 150, 80, 46],
+      [-120, -185, 80, 48], [-30, -205, 90, 54], [60, -190, 78, 42],
+      [-110, 195, 82, 47], [-15, 215, 92, 52], [80, 195, 76, 40],
+      [185, -110, 70, 36], [205, 30, 78, 40], [180, 140, 68, 34],
+      [-150, -70, 55, 34], [-155, 105, 52, 31]
+    ];
+    ranges.forEach(function (m, idx) {
+      const mesh = new THREE.Mesh(mountainGeo(m[2], m[3], idx * 1.618 + 0.7), mat);
+      mesh.position.set(m[0], -3.5, m[1]);
+      mesh.rotation.y = hash(idx + 1) * Math.PI * 2;
+      beachWorld.add(mesh);
     });
   })();
 
