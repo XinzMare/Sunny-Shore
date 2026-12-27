@@ -1526,17 +1526,18 @@
   // 7. Cozy Coastal Wooden Cottage (matching reference left side)
   // ------------------------------------------------------------------
   const windowMats = [];
-  function createCottage(x, z, rotY) {
+  function createCottage(x, z, rotY, style) {
+    style = style || {};
     const g = new THREE.Group();
     const baseY = getTerrainHeight(x, z);
     g.position.set(x, baseY - 0.15, z);
     g.rotation.y = rotY;
 
-    const wallMat = new THREE.MeshLambertMaterial({ map: makePlasterTexture() });
-    const timberMat = new THREE.MeshLambertMaterial({ color: 0x4d3222 });
-    const roofMat = new THREE.MeshLambertMaterial({ map: makeRoofTexture() });
+    const wallMat = new THREE.MeshLambertMaterial({ map: style.stone ? sharedStoneTex : makePlasterTexture(), color: style.wall || 0xffffff });
+    const timberMat = new THREE.MeshLambertMaterial({ color: style.timber || 0x4d3222 });
+    const roofMat = new THREE.MeshLambertMaterial({ map: style.thatch ? makeWoodTexture() : makeRoofTexture(), color: style.roof || 0xffffff });
     const stoneMat = new THREE.MeshLambertMaterial({ map: sharedStoneTex });
-    const shutterMat = new THREE.MeshLambertMaterial({ color: 0x4a5e78 });
+    const shutterMat = new THREE.MeshLambertMaterial({ color: style.shutter || 0x4a5e78 });
     const winMat = new THREE.MeshBasicMaterial({ color: timePresets[0].windowGlow });
     windowMats.push(winMat);
 
@@ -1676,10 +1677,46 @@
       g.add(b);
     });
 
+    // Variasi per rumah: kotak bunga, jendela bundar loteng, teras
+    if (style.flowers) {
+      const boxMat = new THREE.MeshLambertMaterial({ color: 0x7c5434 });
+      const bloomMats = [0xff8fb3, 0xffd166, 0xc39bff, 0xff7d6b].map(function (c) {
+        return new THREE.MeshLambertMaterial({ color: c });
+      });
+      [[3.85, 1.55, -1.25], [0.2, 1.72, 2.95]].forEach(function (fp, fi) {
+        const fb = new THREE.Mesh(new THREE.BoxGeometry(fi ? 1.5 : 0.34, 0.3, fi ? 0.34 : 1.5), boxMat);
+        fb.position.set(fp[0], fp[1], fp[2]);
+        g.add(fb);
+        for (let i = 0; i < 7; i++) {
+          const bl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 7, 6), bloomMats[i % 4]);
+          const off = -0.6 + i * 0.2;
+          bl.position.set(fi ? fp[0] + off : fp[0], fp[1] + 0.22, fi ? fp[2] : fp[2] + off);
+          g.add(bl);
+        }
+      });
+    }
+    if (style.roundWin) {
+      const rw = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.18, 18), winMat);
+      rw.rotation.z = Math.PI / 2;
+      rw.position.set(3.66, 5.15, 0);
+      g.add(rw);
+      const rwFrame = new THREE.Mesh(new THREE.TorusGeometry(0.52, 0.07, 8, 20), timberMat);
+      rwFrame.rotation.y = Math.PI / 2;
+      rwFrame.position.set(3.72, 5.15, 0);
+      g.add(rwFrame);
+    }
+    if (style.scale) g.scale.setScalar(style.scale);
     beachWorld.add(g);
+    circleColliders.push({ x: x, z: z, r: 5.0 * (style.scale || 1) });
     return { x: x, z: z, radius: 5.2 };
   }
-  const cottage = createCottage(-10.2, 0.5, 0.12);
+  const cottage = createCottage(-10.2, 0.5, 0.12, { flowers: true });
+  // Rumah-rumah lain dengan karakter berbeda di penjuru pantai
+  createCottage(-27, 63, 0.55, { wall: 0xffe3ec, roof: 0xb8c8ff, shutter: 0xd96a8a, flowers: true, roundWin: true, scale: 0.92 }); // pink dekat piknik selatan
+  createCottage(-31, -35, -0.4, { wall: 0xe6f2ff, roof: 0x9fd8c9, shutter: 0x5b8a72, flowers: true, scale: 1.05 });              // biru muda di sakura
+  createCottage(-49, 17, 0.9, { stone: true, roof: 0xd8b98a, thatch: true, shutter: 0x7c5434, roundWin: true, scale: 0.98 });   // batu atap jerami di lembah barat
+  createCottage(-15, -54, 0.25, { wall: 0xfff3d6, roof: 0xffb3a0, shutter: 0x4a7a9e, flowers: true, scale: 0.85 });               // krem kecil pantai utara
+  createCottage(-23, 97, -0.65, { wall: 0xf2e8d5, roof: 0xc9a06a, thatch: true, shutter: 0x8a5a3a, flowers: true, roundWin: true, scale: 1.08 }); // rumah ladang gandum
 
   // ------------------------------------------------------------------
   // 8. Instanced Stylized Trees, Rocks & Swaying Grass (GTA-SA Lightweight)
@@ -2961,8 +2998,8 @@
     root: { value: new THREE.Color("#1f5a1e") },
     tip: { value: new THREE.Color("#5ec428") },
     straw: { value: new THREE.Color("#c99e3a") },
-    uFogColor: { value: new THREE.Color(0x78c4fa) },
-    uFogDensity: { value: 0.0036 }
+    uFogColor: { value: new THREE.Color(0x9fd4f7) },
+    uFogDensity: { value: 0.0027 }
   };
   const grassMat = new THREE.ShaderMaterial({
     name: "WindGrass",
@@ -3018,15 +3055,16 @@
   grassGeo.setAttribute("normal", new THREE.Float32BufferAttribute([0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1], 3));
   grassGeo.setAttribute("uv", new THREE.Float32BufferAttribute([0,0, 1,0, 0,0.4, 1,0.4, 0,0.75, 1,0.75, 0.5,1], 2));
   grassGeo.setIndex([0,1,2, 2,1,3, 2,3,4, 4,3,5, 4,5,6]);
-  const grassMax = 14000;
+  const grassMax = 30000;
   const gBlade = new Float32Array(grassMax * 4);
   const gBladeY = new Float32Array(grassMax);
   let placed = 0, tries = 0;
   while (placed < grassMax && tries < grassMax * 4) {
     tries++;
-    const z = (Math.random() - 0.5) * 66;
+    const z = (Math.random() - 0.5) * 196;
     const sx = shorelineX(z);
-    const x = sx - 3.8 - Math.random() * 24.0;
+    // Rapat di dekat pantai, makin jarang ke bukit barat
+    const x = sx - 3.8 - Math.pow(Math.random(), 1.35) * 58.0;
     if (Math.abs(x - pathCenterX(z)) < 1.8) continue;
     if (distToRail(x, z) < 2.4) continue;
     if (Math.abs(x - cottage.x) < 4.5 && Math.abs(z - cottage.z) < 3.6) continue;
@@ -3042,9 +3080,151 @@
   grassGeo.setAttribute("blade", new THREE.InstancedBufferAttribute(gBlade, 4));
   grassGeo.setAttribute("bladeY", new THREE.InstancedBufferAttribute(gBladeY, 1));
   grassGeo.instanceCount = placed;
-  grassGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(-12, 2, 0), 48);
+  grassGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(-24, 4, 0), 125);
   const grassMesh = new THREE.Mesh(grassGeo, grassMat);
   beachWorld.add(grassMesh);
+
+  // ------------------------------------------------------------------
+  // Ladang Gandum Emas: hamparan gandum bergelombang di padang selatan,
+  // menghadap laut & gazebo, lengkap dengan orang-orangan sawah,
+  // gulungan jerami, pagar kayu, dan bangku pandang.
+  // ------------------------------------------------------------------
+  (function buildWheatField() {
+    const cx = -40, cz = 80, rot = -0.35;
+    const cosR = Math.cos(rot), sinR = Math.sin(rot);
+    function fieldToWorld(lx, lz) {
+      return [cx + lx * cosR - lz * sinR, cz + lx * sinR + lz * cosR];
+    }
+    // Tanah ladang cokelat keemasan lembut di bawah gandum
+    const soilGeo = new THREE.PlaneGeometry(38, 25, 24, 16);
+    soilGeo.rotateX(-Math.PI / 2);
+    const sp = soilGeo.attributes.position;
+    for (let i = 0; i < sp.count; i++) {
+      const w = fieldToWorld(sp.getX(i), sp.getZ(i));
+      sp.setX(i, w[0]); sp.setZ(i, w[1]);
+      sp.setY(i, getTerrainHeight(w[0], w[1]) + 0.06);
+    }
+    soilGeo.computeVertexNormals();
+    const soil = new THREE.Mesh(soilGeo, new THREE.MeshLambertMaterial({ color: 0xb98d45 }));
+    soil.receiveShadow = true;
+    beachWorld.add(soil);
+
+    // Gandum: shader rumput yang sama, warna emas & lebih tinggi,
+    // ditanam berbaris rapi dengan jalan setapak di tengah
+    const wheatUniforms = {
+      uTime: grassUniforms.uTime,
+      sun: grassUniforms.sun,
+      wind: { value: 0.85 },
+      tall: { value: 1.65 },
+      dry: { value: 0.92 },
+      root: { value: new THREE.Color("#7a5210") },
+      tip: { value: new THREE.Color("#e8a91c") },
+      straw: { value: new THREE.Color("#ffcf4d") },
+      uFogColor: grassUniforms.uFogColor,
+      uFogDensity: grassUniforms.uFogDensity
+    };
+    const wheatMat = new THREE.ShaderMaterial({
+      uniforms: wheatUniforms, side: THREE.DoubleSide,
+      vertexShader: grassMat.vertexShader, fragmentShader: grassMat.fragmentShader
+    });
+    const wheatGeo = new THREE.InstancedBufferGeometry();
+    // Bilah gandum: batang ramping dengan kepala bulir melebar di atas
+    wheatGeo.setAttribute("position", new THREE.Float32BufferAttribute(
+      [-0.16,0,0, 0.16,0,0, -0.10,0.45,0, 0.10,0.45,0, -0.30,0.72,0, 0.30,0.72,0, -0.16,0.92,0, 0.16,0.92,0, 0,1.08,0], 3));
+    wheatGeo.setAttribute("normal", new THREE.Float32BufferAttribute(
+      [0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1], 3));
+    wheatGeo.setAttribute("uv", new THREE.Float32BufferAttribute(
+      [0,0, 1,0, 0,0.45, 1,0.45, 0,0.72, 1,0.72, 0,0.92, 1,0.92, 0.5,1], 2));
+    wheatGeo.setIndex([0,1,2, 2,1,3, 2,3,4, 4,3,5, 4,5,6, 6,5,7, 6,7,8]);
+    const wheatMax = 21000;
+    const wBlade = new Float32Array(wheatMax * 4);
+    const wBladeY = new Float32Array(wheatMax);
+    let wp = 0;
+    for (let row = -11; row <= 11 && wp < wheatMax; row += 0.68) {
+      for (let lx = -17.5; lx <= 17.5 && wp < wheatMax; lx += 0.27) {
+        if (Math.abs(row) < 1.1) continue; // jalan setapak tengah
+        const jx = lx + (Math.random() - 0.5) * 0.22;
+        const jz = row + (Math.random() - 0.5) * 0.3;
+        const w = fieldToWorld(jx, jz);
+        wBlade[wp * 4] = w[0];
+        wBlade[wp * 4 + 1] = w[1];
+        wBlade[wp * 4 + 2] = Math.random() * 6.2832;
+        wBlade[wp * 4 + 3] = 0.8 + Math.random() * 0.45;
+        wBladeY[wp] = getTerrainHeight(w[0], w[1]) + 0.02;
+        wp++;
+      }
+    }
+    wheatGeo.setAttribute("blade", new THREE.InstancedBufferAttribute(wBlade, 4));
+    wheatGeo.setAttribute("bladeY", new THREE.InstancedBufferAttribute(wBladeY, 1));
+    wheatGeo.instanceCount = wp;
+    wheatGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, 4, cz), 30);
+    beachWorld.add(new THREE.Mesh(wheatGeo, wheatMat));
+
+    // Pagar kayu keliling ladang (celah di jalan setapak timur)
+    const fenceMat = new THREE.MeshLambertMaterial({ map: sharedWoodTex });
+    function fenceRun(x1, z1, x2, z2) {
+      const a = fieldToWorld(x1, z1), b = fieldToWorld(x2, z2);
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n = Math.max(2, Math.round(len / 2.2));
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const px = a[0] + (b[0] - a[0]) * t, pz = a[1] + (b[1] - a[1]) * t;
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.95, 0.13), fenceMat);
+        post.position.set(px, getTerrainHeight(px, pz) + 0.45, pz);
+        post.castShadow = true;
+        beachWorld.add(post);
+      }
+      for (const hy of [0.42, 0.78]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(len, 0.09, 0.06), fenceMat);
+        const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
+        rail.position.set(mx, getTerrainHeight(mx, mz) + hy, mz);
+        rail.rotation.y = -Math.atan2(b[1] - a[1], b[0] - a[0]);
+        rail.castShadow = true;
+        beachWorld.add(rail);
+      }
+    }
+    fenceRun(-18.5, -12, 18.5, -12);
+    fenceRun(-18.5, 12, 18.5, 12);
+    fenceRun(-18.5, -12, -18.5, 12);
+    fenceRun(18.5, -12, 18.5, -1.6);
+    fenceRun(18.5, 1.6, 18.5, 12);
+
+    // Orang-orangan sawah di tengah ladang
+    const sc = fieldToWorld(-4, -4);
+    const scY = getTerrainHeight(sc[0], sc[1]);
+    const scare = new THREE.Group();
+    scare.position.set(sc[0], scY, sc[1]);
+    scare.rotation.y = 0.9;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.5, 7), fenceMat);
+    pole.position.y = 1.25; scare.add(pole);
+    const arms = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.7, 7), fenceMat);
+    arms.rotation.z = Math.PI / 2; arms.position.y = 1.95; scare.add(arms);
+    const shirt = new THREE.Mesh(new THREE.ConeGeometry(0.52, 1.15, 9),
+      new THREE.MeshLambertMaterial({ color: 0x5b8ac9 }));
+    shirt.position.y = 1.55; scare.add(shirt);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.30, 12, 10),
+      new THREE.MeshLambertMaterial({ color: 0xf2d492 }));
+    head.position.y = 2.38; scare.add(head);
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.42, 12),
+      new THREE.MeshLambertMaterial({ color: 0xe3b95e }));
+    hat.position.y = 2.72; scare.add(hat);
+    scare.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+    beachWorld.add(scare);
+    circleColliders.push({ x: sc[0], z: sc[1], r: 0.5 });
+
+    // Gulungan jerami
+    const hayMat = new THREE.MeshLambertMaterial({ color: 0xe8c46a });
+    [[13, 7.5], [15.5, 4.5], [-14, 8]].forEach(function (hp) {
+      const w = fieldToWorld(hp[0], hp[1]);
+      const hay = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 1.25, 14), hayMat);
+      hay.rotation.z = Math.PI / 2;
+      hay.rotation.y = Math.random() * 1.5;
+      hay.position.set(w[0], getTerrainHeight(w[0], w[1]) + 0.82, w[1]);
+      hay.castShadow = true; hay.receiveShadow = true;
+      beachWorld.add(hay);
+      circleColliders.push({ x: w[0], z: w[1], r: 1.0 });
+    });
+  })();
 
   // ------------------------------------------------------------------
   // 9. Interactive Floating Crystal Shrine (Genshin-style landmark!)
