@@ -209,7 +209,8 @@
   renderer.toneMappingExposure = 0.94;
   // Critical Mali-G52 MC2 / Android WebView fix: force mat4 uniform array skinning (88 vec4s for 22 bones)
   // instead of OES_texture_float vertex boneTexture, which silently draws 0 pixels on several mobile GPUs!
-  if (renderer.capabilities) renderer.capabilities.floatVertexTextures = false;
+  // JANGAN matikan floatVertexTextures: skinning karakter (bone texture)
+  // jadi rusak dan Klee tidak kelihatan sama sekali.
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -947,6 +948,7 @@
     if (!locoGroup || !carGroup) return;
     const du = (TRAIN_SPEED * dt) / Math.max(railTotalLen, 1);
     trainProgress = (trainProgress + du) % 1.0;
+    if (!isFinite(trainProgress)) trainProgress = 0;
 
     // GTA-SA LOD distance culling: real train.glb within 68m, low-poly LOD1 beyond 68m!
     if (window._trainGlbLoaded && window._trainGlbHolder && window._trainLodLow) {
@@ -2950,165 +2952,140 @@
   });
 
   // ------------------------------------------------------------------
-  // 10B. Load klee_fbx.glb (Standing Playable Klee, Single Clean Skin!)
+  // 10B. Klee 3D (klee_animasi.glb) — animasi bawaan file GLB saja.
+  // Klip: Idle, Idle_Lama, Jalan, Lari, Berhenti, Rem_Lari,
+  //       Melambai, Lompat_Senang.
+  // Animasi prosedural lama untuk Klee sudah dibuang; karakter
+  // "Ringan" di atas hanya jadi cadangan kalau GLB gagal dimuat.
   // ------------------------------------------------------------------
-  // Main Character: anime_girl_rigged.glb + 11 Retargeted Animations (a1-a5.glb!)
   let glbLoaded = false;
-  const kBones = {};
-  const kRest = {};
-  const kWorldRest = {};
-  const kWorldRestInv = {};
-  let ANIME_ANIMS = {};
-  // (Klee uses smooth built-in procedural + klee_vmd bone animation!)
-  let curAnimName = "Breathing Idle";
-  let prevAnimName = "Breathing Idle";
-  let animTime = 0;
-  let prevAnimTime = 0;
-  let crossfade = 1.0; // 0..1 blend from prev -> cur
-  let cfSpeed = 4.2;   // adaptive crossfade speed per transition type
-  let smoothMag = 0.0; // inertia-smoothed joystick speed for zero flicker
-  const LOCO_CLIPS = { "Slow Walk": 1, "Walk": 1, "Brisk Walk": 1, "Jog": 1, "Run": 1, "Sprint": 1 };
+  let kleeMixer = null;
+  const kleeActions = {};
+  let kleeCurAnim = "";
+  let kleeIdleTime = 0;
+  let kleeStopTimer = 0;
+  let kleeWasMoving = 0; // 0 diam, 1 jalan, 2 lari
+  let smoothMag = 0.0;
   let landTimer = 0;
   let wasGrounded = true;
   let waveTimer = 0;
-  let idleCycleTimer = 0;
-  let idleIdx = 0;
-  let gestureIdx = 0;
-  const idlePool = ["Breathing Idle", "Look Around", "Weight Shift", "Hands On Hips", "Arms Crossed", "Idle"];
-  const gesturePool = ["Wave", "Salute", "Thumbs Up", "Clap", "Bow", "Shrug"];
-  const _animQPrev = new THREE.Quaternion();
-  const _animQPrev2 = new THREE.Quaternion();
-  const _animQ = new THREE.Quaternion();
-  const _animQ2 = new THREE.Quaternion();
-  const _animTmp = new THREE.Quaternion();
 
-  // [multi-file] GLB_BASE64 moved to ./assets/
-  function base64ToArrayBuffer(b64) {
-    const binStr = atob(b64);
-    const len = binStr.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
-    return bytes.buffer;
+  function playKleeAnim(name, fade, once) {
+    if (!kleeMixer || !kleeActions[name] || kleeCurAnim === name) return;
+    const next = kleeActions[name];
+    const prev = kleeActions[kleeCurAnim];
+    next.reset();
+    next.enabled = true;
+    next.setEffectiveTimeScale(1);
+    next.setEffectiveWeight(1);
+    if (once) {
+      next.setLoop(THREE.LoopOnce, 1);
+      next.clampWhenFinished = true;
+    } else {
+      next.setLoop(THREE.LoopRepeat, Infinity);
+      next.clampWhenFinished = false;
+    }
+    if (prev && prev !== next) prev.crossFadeTo(next, fade || 0.25, true);
+    next.play();
+    kleeCurAnim = name;
+    window._hkCurAnim = name;
+  }
+
+  // Karakter cadangan tampil duluan, dan hanya disembunyikan setelah
+  // model Klee terbukti termuat (ada mesh + ada klip animasi).
+  window._hkFallbackGroup = new THREE.Group();
+  while (charRoot.children.length > 0) window._hkFallbackGroup.add(charRoot.children[0]);
+  charRoot.add(window._hkFallbackGroup);
+  window._hkUseGlb = false;
+
+  function kleeLoadFailed(err) {
+    console.warn("Klee GLB load error:", err);
+    glbLoaded = false;
+    window._hkUseGlb = false;
+    if (window._hkGlbModel) window._hkGlbModel.visible = false;
+    window._hkFallbackGroup.visible = true;
+    showToast("Klee gagal dimuat, karakter ringan ditampilkan");
   }
 
   if (typeof THREE.GLTFLoader === "function") {
     const loader = new THREE.GLTFLoader();
-    try {
-      loader.load("./assets/klee.glb", function (gltf) {
+    loader.load("./assets/klee_animasi.glb", function (gltf) {
+      try {
         const model = gltf.scene;
-        model.position.set(0, 0, 0);
-        model.scale.setScalar(1.0);
-        model.updateMatrixWorld(true);
-
-        // 1. Keep native GLTFLoader materials (100% WebGL/Mali-G52 skinning safe!)
-        //    Just sanitize transparency, doubleSide, and sRGB/anisotropy.
-        let _minY = Infinity, _maxY = -Infinity;
-        const _vTmp = new THREE.Vector3();
+        let meshCount = 0;
         model.traverse(function (obj) {
           if (obj.isMesh || obj.isSkinnedMesh) {
+            meshCount++;
+            // JOINTS_0 di file ini bertipe Uint16; shader skinning
+            // Three.js r128 membaca skinIndex sebagai float, jadi
+            // indeks tulangnya terbaca ~0 dan karakter tidak tampil.
+            // Konversi ke Float32 sebelum pertama kali dirender.
+            const si = obj.geometry && obj.geometry.attributes.skinIndex;
+            if (si && !(si.array instanceof Float32Array)) {
+              obj.geometry.setAttribute("skinIndex",
+                new THREE.Float32BufferAttribute(Array.from(si.array), 4));
+            }
             obj.castShadow = true;
-            obj.receiveShadow = false;
             obj.frustumCulled = false;
-            if (obj.isSkinnedMesh) {
-              obj.bindMode = "attached";
-              if (obj.skeleton) obj.skeleton.update();
-            }
-            if (obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position) {
-              const pa = obj.geometry.attributes.position;
-              for (let vi = 0; vi < pa.count; vi++) {
-                _vTmp.set(pa.getX(vi), pa.getY(vi), pa.getZ(vi));
-                _vTmp.applyMatrix4(obj.matrixWorld);
-                if (isFinite(_vTmp.y)) {
-                  if (_vTmp.y < _minY) _minY = _vTmp.y;
-                  if (_vTmp.y > _maxY) _maxY = _vTmp.y;
-                }
-              }
-            }
-            if (obj.material) {
-              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-              mats.forEach(function (m) {
-                m.side = THREE.DoubleSide;
-                m.transparent = false;
-                m.opacity = 1.0;
-                m.depthWrite = true;
-                m.alphaTest = 0;
-                if ("skinning" in m) m.skinning = !!obj.isSkinnedMesh;
-                if ("roughness" in m) m.roughness = 0.85;
-                if ("metalness" in m) m.metalness = 0.0;
-                if (m.map) {
-                  m.map.encoding = THREE.sRGBEncoding;
-                  m.map.anisotropy = 1;
-                  m.map.needsUpdate = true;
-                }
-                m.needsUpdate = true;
+            // Material bawaan GLB (MeshStandardMaterial) tidak tampil
+            // di game ini — karakternya jadi tidak kelihatan sama sekali.
+            // Ganti ke MeshLambertMaterial (juga lebih ringan di HP),
+            // tekstur aslinya tetap dipakai.
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            const converted = mats.map(function (m) {
+              if (!m) return m;
+              if (m.map) { m.map.encoding = THREE.sRGBEncoding; m.map.needsUpdate = true; }
+              const lam = new THREE.MeshLambertMaterial({
+                map: m.map || null,
+                color: m.color ? m.color.clone() : 0xffffff,
+                transparent: !!m.transparent,
+                opacity: m.opacity !== undefined ? m.opacity : 1.0,
+                alphaTest: m.alphaTest || 0,
+                side: THREE.DoubleSide
               });
-            }
+              lam.skinning = !!obj.isSkinnedMesh;
+              lam.morphTargets = !!(obj.geometry && obj.geometry.morphAttributes &&
+                obj.geometry.morphAttributes.position);
+              return lam;
+            });
+            obj.material = Array.isArray(obj.material) ? converted : converted[0];
           }
         });
-
-        // 2. Exact verified scale for klee.glb: Armature_3(100) * rawH(1.2158) = 121.58 -> 0.0118 = exact 1.43m!
-        //    (Avoid measuring un-skinned Z-up vertices through matrixWorld Y — that gives depth 41 instead of height 121.5!)
-        const autoScale = 0.0118;
-        model.scale.setScalar(autoScale);
-        model.position.set(0, 0.01, 0);
-        model.updateMatrixWorld(true);
-        const _finalH = "1.43";
-        const wanted = [
-          "Hips_02_6", "Spine_03_7", "Chest_04_8", "Neck_05_9", "Head_06_10",
-          "Left_shoulder_00_69", "Right_shoulder_025_41",
-          "Left_arm_01_70", "Right_arm_026_42",
-          "Left_elbow_047_73", "Right_elbow_028_45",
-          "Left_wrist_049_76", "Right_wrist_030_48",
-          "Left_leg_0140_208", "Right_leg_0156_203",
-          "Left_knee_0161_209", "Right_knee_0157_204",
-          "+HatB_CB_A01_065_97", "+BagB_CB_A01_066_99"
-        ];
-        model.traverse(function (obj) {
-          if (obj.name) {
-            const norm = obj.name.replace(/\s+/g, "_");
-            if (wanted.indexOf(norm) !== -1) {
-              kBones[norm] = obj;
-              kRest[norm] = obj.quaternion.clone();
-            }
-          }
-        });
-
-        let _hkMeshes = 0;
-        let _hkBones = 0;
-        model.traverse(function (o) {
-          if (o.isMesh || o.isSkinnedMesh) {
-            _hkMeshes++;
-            o.frustumCulled = false;
-            if (o.skeleton && o.skeleton.bones) _hkBones = Math.max(_hkBones, o.skeleton.bones.length);
-          }
-        });
-        window._hkFallbackGroup = window._hkFallbackGroup || new THREE.Group();
-        if (window._hkFallbackGroup.children.length === 0) {
-          while (charRoot.children.length > 0) window._hkFallbackGroup.add(charRoot.children[0]);
-          charRoot.add(window._hkFallbackGroup);
+        const clips = gltf.animations || [];
+        if (meshCount === 0 || clips.length === 0) {
+          kleeLoadFailed(new Error("mesh=" + meshCount + " animasi=" + clips.length));
+          return;
         }
+        // Model ini tingginya ~121,58 unit (Armature skala 100), jadi
+        // skala 0,0118 memberi tinggi akhir ~1,43 m. Jangan pakai
+        // Box3.setFromObject: itu mengabaikan skinning dan memberi
+        // tinggi semu ~41 unit sehingga karakter jadi raksasa/geser.
+        model.scale.setScalar(0.0118);
+        model.position.set(0, 0.01, 0);
+
+        kleeMixer = new THREE.AnimationMixer(model);
+        window._hkActions = kleeActions;
+        clips.forEach(function (clip) {
+          kleeActions[clip.name] = kleeMixer.clipAction(clip);
+        });
+
+        charRoot.add(model);
         window._hkGlbModel = model;
-        window._hkUseGlb = true; // Default to Klee 3D GLB (20 core joints)!
+        window._hkUseGlb = true;
         model.visible = true;
         window._hkFallbackGroup.visible = false;
-        if (_hkMeshes > 0) {
-          charRoot.add(model);
-          glbLoaded = true;
-        }
-        const _glErr = renderer.getContext ? renderer.getContext().getError() : -1;
-        const _dbgEl = document.getElementById("hk-dbg");
-        if (_dbgEl) _dbgEl.textContent = "GLB: " + _hkMeshes + "m " + _hkBones + "t err:" + _glErr;
-        showToast("Klee aktif (" + _finalH + "m, s:" + autoScale.toFixed(4) + ", " + _hkMeshes + "m, " + _hkBones + "t, gl:" + _glErr + ")");
-      }, undefined, function (err) {
-        console.warn("Anime GLB load error:", err); showToast("Gagal muat KLEE: " + (err && err.message ? err.message : err)); const _de = document.getElementById("hk-dbg"); if (_de) _de.textContent = "GLB ERR: " + (err && err.message ? err.message : err);
-      });
-    } catch (e) {
-      console.warn("Anime GLB load error:", e); showToast("Error KLEE: " + (e && e.message ? e.message : e));
-    }
+        glbLoaded = true;
+        playKleeAnim(kleeActions.Idle ? "Idle" : clips[0].name, 0.1, false);
+        const dbg = document.getElementById("hk-dbg");
+        if (dbg) dbg.textContent = "GLB: " + meshCount + " mesh, " + clips.length + " animasi";
+        showToast("Klee aktif");
+      } catch (e) {
+        kleeLoadFailed(e);
+      }
+    }, undefined, kleeLoadFailed);
+  } else {
+    kleeLoadFailed(new Error("GLTFLoader tidak tersedia"));
   }
-
-  // Real Genshin Walk Cycle keyframes (parsed from Walk Cycle_5.5.vmd by Hotaru7MMD)
-  // (Old Klee VMD data removed — now using 11 retargeted a1-a5.glb clips!)
 
   // ------------------------------------------------------------------
   // 11. Lightweight VFX Pools (Slash Arc, Frost Ring, Flame Ring)
@@ -3607,7 +3584,7 @@
 
   function tick(now) {
     rafId = requestAnimationFrame(tick);
-    const dt = Math.min(0.05, (now - lastT) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000)) || 0;
     lastT = now;
     const elapsed = now * 0.001;
 
@@ -3723,10 +3700,7 @@
         player.rotation.y += diff * Math.min(1, dt * 12);
       }
     }
-    // Ultra-smooth 34-clip state machine:
-    // - inertia-smoothed speed (smoothMag) + hysteresis (zero flicker!)
-    // - phase-matched locomotion transitions (no foot-snap mid-stride!)
-    // - adaptive dual-clip crossfade (faster for jumps, silkier for walks/idles)
+    // Kecepatan joystick dihaluskan (smoothMag) untuk memilih klip animasi Klee.
     smoothMag += (mag - smoothMag) * Math.min(1, dt * 8.5);
     if (state.grounded && !wasGrounded) landTimer = 0.30;
     wasGrounded = state.grounded;
@@ -3756,73 +3730,11 @@
       sitBtn.classList.add("show");
     }
 
-    let targetClip = idlePool[idleIdx];
-    if (isSitting) {
-      if (sitTransitionTimer > 0) { sitTransitionTimer -= dt; targetClip = "Sit Down"; }
-      else targetClip = "Sitting Idle";
-      idleCycleTimer = 0;
-    } else if (sitTransitionTimer < 0) {
-      sitTransitionTimer += dt;
-      if (sitTransitionTimer > 0) sitTransitionTimer = 0;
-      targetClip = "Stand Up";
-      idleCycleTimer = 0;
-    } else if (!state.grounded) {
-      if (state.velY > 0.25) targetClip = smoothMag > 0.25 ? "Running Jump" : "Jump In Place";
-      else targetClip = "Fall Loop";
-      idleCycleTimer = 0;
-    } else if (landTimer > 0 && smoothMag < 0.16) {
-      targetClip = "Land";
-      idleCycleTimer = 0;
-    } else if (state.dashTimer > 0) {
-      targetClip = "Sprint";
-      idleCycleTimer = 0;
-    } else if (smoothMag > (curAnimName === "Run" ? 0.70 : 0.78)) {
-      targetClip = "Run";
-      idleCycleTimer = 0;
-    } else if (smoothMag > (curAnimName === "Jog" ? 0.46 : 0.54)) {
-      targetClip = "Jog";
-      idleCycleTimer = 0;
-    } else if (smoothMag > (curAnimName === "Walk" ? 0.22 : 0.29)) {
-      targetClip = "Walk";
-      idleCycleTimer = 0;
-    } else if (smoothMag > (curAnimName === "Slow Walk" ? 0.05 : 0.09)) {
-      targetClip = "Slow Walk";
-      idleCycleTimer = 0;
-    } else if (waveTimer > 0) {
-      targetClip = gesturePool[gestureIdx];
-      idleCycleTimer = 0;
-    } else {
-      idleCycleTimer += dt;
-      if (idleCycleTimer > 6.5) {
-        idleCycleTimer = 0;
-        idleIdx = (idleIdx + 1) % idlePool.length;
-      }
-      targetClip = idlePool[idleIdx];
-    }
+    if (sitTransitionTimer > 0) sitTransitionTimer = Math.max(0, sitTransitionTimer - dt);
+    else if (sitTransitionTimer < 0) sitTransitionTimer = Math.min(0, sitTransitionTimer + dt);
 
-    if (targetClip !== curAnimName && ANIME_ANIMS[targetClip]) {
-      const oldDur = (ANIME_ANIMS[curAnimName] && ANIME_ANIMS[curAnimName].dur) || 1.0;
-      const newDur = ANIME_ANIMS[targetClip].dur || 1.0;
-      const oldPhase = (animTime / oldDur) % 1.0;
-      const bothLoco = !!(LOCO_CLIPS[curAnimName] && LOCO_CLIPS[targetClip]);
-      prevAnimName = curAnimName;
-      prevAnimTime = animTime;
-      curAnimName = targetClip;
-      // Preserve normalized stride phase between Walk/Jog/Run/Sprint so feet NEVER snap!
-      animTime = bothLoco ? (oldPhase * newDur) : 0;
-      crossfade = 0.0;
-      // Adaptive crossfade duration: snappy for jumps/landings, silky for locomotion & idles!
-      if (targetClip === "Jump In Place" || targetClip === "Running Jump" || targetClip === "Land") {
-        cfSpeed = 7.2;  // ~0.14s snappy
-      } else if (bothLoco) {
-        cfSpeed = 3.8;  // ~0.26s silky stride match
-      } else {
-        cfSpeed = 3.3;  // ~0.30s soft natural transition
-      }
-    }
-    const clipObj = ANIME_ANIMS[curAnimName];
-    const prevObj = ANIME_ANIMS[prevAnimName];
     if (!window._hkUseGlb) {
+      // Karakter cadangan "Ringan"
       const _spd = Math.min(1, smoothMag);
       const _cyc = elapsed * (isSitting ? 1.5 : (_spd > 0.6 ? 11.0 : 7.0));
       if (isSitting) {
@@ -3837,113 +3749,42 @@
         if (armR) armR.rotation.x = Math.sin(_cyc) * 0.55 * _spd;
       }
       if (head) head.rotation.y = Math.sin(elapsed * 1.4) * 0.08;
-    } else if (glbLoaded) {
-      const _pWq = new THREE.Quaternion(), _pWqInv = new THREE.Quaternion(), _wAx = new THREE.Vector3(), _wDel = new THREE.Quaternion();
-      function _setKB(bn, rx, ry, rz, bl) {
-        const b = kBones[bn], rq = kRest[bn];
-        if (!b || !rq) return;
-        _animTmp.setFromEuler(new THREE.Euler(rx, ry, rz, "XYZ"));
-        _animQ.copy(rq).multiply(_animTmp);
-        b.quaternion.slerp(_animQ, bl === undefined ? 0.22 : bl);
-      }
-      function _setKBArmW(bn, downZ, swingX, bl) {
-        const b = kBones[bn], rq = kRest[bn];
-        if (!b || !rq || !b.parent) return;
-        b.parent.getWorldQuaternion(_pWq);
-        _pWqInv.copy(_pWq).invert();
-        _animTmp.setFromAxisAngle(_wAx.set(1, 0, 0), swingX);
-        _wDel.setFromAxisAngle(_wAx.set(0, 0, 1), downZ).multiply(_animTmp);
-        _animQ.copy(_pWqInv).multiply(_wDel).multiply(_pWq).multiply(rq);
-        b.quaternion.slerp(_animQ, bl === undefined ? 0.24 : bl);
-      }
-      const _spd = Math.min(1, smoothMag);
-      const _cyc = elapsed * (_spd > 0.65 ? 11.2 : 7.4);
+    } else if (glbLoaded && kleeMixer) {
+      // Animasi Klee dari klee_animasi.glb
+      kleeMixer.update(dt);
+      const moving = smoothMag > 0.09 || state.dashTimer > 0;
+      const running = state.dashTimer > 0 || smoothMag > 0.72;
+      let target = "Idle", once = false, fade = 0.25;
       if (isSitting) {
-        _setKB("Left_leg_0140_208", -1.42, 0, 0.06, 0.25);
-        _setKB("Right_leg_0156_203", -1.42, 0, -0.06, 0.25);
-        _setKB("Left_knee_0161_209", 1.38, 0, 0, 0.25);
-        _setKB("Right_knee_0157_204", 1.38, 0, 0, 0.25);
-        _setKBArmW("Left_arm_01_70", -0.56, -0.32, 0.22);
-        _setKBArmW("Right_arm_026_42", 0.56, -0.32, 0.22);
-        _setKB("Hips_02_6", 0, 0, 0, 0.2);
-        _setKB("Head_06_10", Math.sin(elapsed * 1.4) * 0.05, Math.sin(elapsed * 0.9) * 0.14, 0, 0.16);
+        target = "Idle"; kleeIdleTime = 0; kleeWasMoving = 0; kleeStopTimer = 0;
       } else if (!state.grounded) {
-        _setKB("Left_leg_0140_208", -0.45, 0, 0.05, 0.25);
-        _setKB("Right_leg_0156_203", 0.35, 0, -0.05, 0.25);
-        _setKB("Left_knee_0161_209", 0.65, 0, 0, 0.25);
-        _setKB("Right_knee_0157_204", 0.5, 0, 0, 0.25);
-        _setKBArmW("Left_arm_01_70", -0.78, -0.25, 0.22);
-        _setKBArmW("Right_arm_026_42", 0.78, -0.25, 0.22);
-      } else if (_spd > 0.06) {
-        const amp = 0.55 + _spd * 0.35;
-        _setKB("Left_leg_0140_208", Math.sin(_cyc) * amp, 0, 0.03, 0.28);
-        _setKB("Right_leg_0156_203", -Math.sin(_cyc) * amp, 0, -0.03, 0.28);
-        _setKB("Left_knee_0161_209", Math.max(0, -Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
-        _setKB("Right_knee_0157_204", Math.max(0, Math.cos(_cyc)) * amp * 0.85, 0, 0, 0.28);
-        _setKBArmW("Left_arm_01_70", -0.56, -0.06 - Math.sin(_cyc) * amp * 0.55, 0.26);
-        _setKBArmW("Right_arm_026_42", 0.56, -0.06 + Math.sin(_cyc) * amp * 0.55, 0.26);
-        _setKB("Hips_02_6", 0.06 * _spd, Math.sin(_cyc) * 0.08, Math.sin(_cyc) * 0.04, 0.22);
-        _setKB("Spine_03_7", 0.08 * _spd, -Math.sin(_cyc) * 0.06, 0, 0.2);
-        _setKB("Head_06_10", -0.05 * _spd, Math.sin(_cyc) * 0.04, 0, 0.2);
+        target = "Lompat_Senang"; once = true; fade = 0.15; kleeIdleTime = 0;
+      } else if (waveTimer > 0 && !moving) {
+        target = "Melambai"; once = true; kleeIdleTime = 0;
+      } else if (running) {
+        target = "Lari"; kleeWasMoving = 2; kleeStopTimer = 0; kleeIdleTime = 0;
+      } else if (moving) {
+        target = "Jalan"; kleeWasMoving = 1; kleeStopTimer = 0; kleeIdleTime = 0;
+      } else if (kleeStopTimer > 0) {
+        kleeStopTimer -= dt;
+        target = kleeCurAnim; once = true;
+        if (kleeStopTimer <= 0) kleeWasMoving = 0;
+      } else if (kleeWasMoving === 2 && kleeCurAnim === "Lari") {
+        target = "Rem_Lari"; once = true; kleeStopTimer = 0.9;
+      } else if (kleeWasMoving === 1 && kleeCurAnim === "Jalan") {
+        target = "Berhenti"; once = true; kleeStopTimer = 0.7;
       } else {
-        const br = Math.sin(elapsed * 2.1);
-        _setKB("Left_leg_0140_208", 0, 0, 0.03, 0.16);
-        _setKB("Right_leg_0156_203", 0, 0, -0.03, 0.16);
-        _setKB("Left_knee_0161_209", 0, 0, 0, 0.16);
-        _setKB("Right_knee_0157_204", 0, 0, 0, 0.16);
-        _setKBArmW("Left_arm_01_70", -0.54 - br * 0.03, -0.10, 0.20);
-        _setKBArmW("Right_arm_026_42", 0.54 + br * 0.03, -0.10, 0.20);
-        _setKB("Hips_02_6", 0, 0, br * 0.015, 0.12);
-        _setKB("Spine_03_7", br * 0.025, 0, 0, 0.14);
-        _setKB("Head_06_10", br * 0.02, Math.sin(elapsed * 0.8) * 0.09, 0, 0.14);
+        kleeWasMoving = 0;
+        kleeIdleTime += dt;
+        target = kleeIdleTime > 14 ? "Idle_Lama" : "Idle";
       }
-      _setKB("+HatB_CB_A01_065_97", Math.sin(_cyc) * 0.06 * _spd, 0, Math.cos(_cyc) * 0.05 * _spd, 0.2);
-      _setKB("+BagB_CB_A01_066_99", Math.abs(Math.sin(_cyc)) * 0.08 * _spd, 0, Math.sin(_cyc) * 0.06 * _spd, 0.2);
-    } else if (false && glbLoaded && clipObj) {
-      const dur = clipObj.dur || 1.0;
-      const speedMul = (curAnimName === "Sprint") ? 1.25 : ((curAnimName === "Run") ? 1.12 : 1.0);
-      animTime = (animTime + dt * speedMul) % dur;
-      if (prevObj) prevAnimTime = (prevAnimTime + dt) % (prevObj.dur || 1.0);
-      crossfade = Math.min(1.0, crossfade + dt * cfSpeed);
-      const smoothCF = crossfade * crossfade * (3 - 2 * crossfade);
-
-      for (const bName in clipObj.tracks) {
-        const bone = kBones[bName];
-        const rest = kRest[bName];
-        const wr = kWorldRest[bName];
-        const wri = kWorldRestInv[bName];
-        if (!bone || !rest || !wr || !wri) continue;
-        const arr = clipObj.tracks[bName];
-        const nF = arr.length / 4;
-        const fPos = (animTime / dur) * (nF - 1);
-        const f0 = Math.floor(fPos);
-        const f1 = Math.min(nF - 1, f0 + 1);
-        const u = fPos - f0;
-        _animQ.set(arr[f0*4], arr[f0*4+1], arr[f0*4+2], arr[f0*4+3]);
-        _animQ2.set(arr[f1*4], arr[f1*4+1], arr[f1*4+2], arr[f1*4+3]);
-        _animQ.slerp(_animQ2, u);
-        if (smoothCF < 0.999 && prevObj && prevObj.tracks[bName]) {
-          const pArr = prevObj.tracks[bName];
-          const pDur = prevObj.dur || 1.0;
-          const pNF = pArr.length / 4;
-          const pfPos = (prevAnimTime / pDur) * (pNF - 1);
-          const pf0 = Math.floor(pfPos);
-          const pf1 = Math.min(pNF - 1, pf0 + 1);
-          const pu = pfPos - pf0;
-          _animQPrev.set(pArr[pf0*4], pArr[pf0*4+1], pArr[pf0*4+2], pArr[pf0*4+3]);
-          _animQPrev2.set(pArr[pf1*4], pArr[pf1*4+1], pArr[pf1*4+2], pArr[pf1*4+3]);
-          _animQPrev.slerp(_animQPrev2, pu);
-          _animQPrev.slerp(_animQ, smoothCF);
-          _animQ.copy(_animQPrev);
-        }
-        // Conjugate Mixamo identity-rest rotation into anime girl's exact bone rest basis
-        _animTmp.copy(rest).multiply(wri).multiply(_animQ).multiply(wr);
-        bone.quaternion.slerp(_animTmp, Math.min(1, dt * 14));
-      }
+      playKleeAnim(target, fade, once);
+      if (kleeActions.Jalan) kleeActions.Jalan.timeScale = 0.9 + Math.min(1, smoothMag) * 0.7;
+      if (kleeActions.Lari) kleeActions.Lari.timeScale = state.dashTimer > 0 ? 1.35 : 1.1;
     }
 
     // Attack gesture trigger
-    if (state.slashTimer > 0) { state.slashTimer -= dt; if (waveTimer <= 0.05) { gestureIdx = (gestureIdx + 1) % gesturePool.length; waveTimer = 1.6; } }
+    if (state.slashTimer > 0) { state.slashTimer -= dt; if (waveTimer <= 0.05) waveTimer = 3.0; }
 
     // Vertical gravity & ground clamping
     let groundY;
