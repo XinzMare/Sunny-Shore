@@ -4101,16 +4101,168 @@
     scene.add(mesh);
     vfxList.push({ mesh: mesh, t: 0, dur: dur, maxScale: maxScale, type: "ring" });
   }
-  function spawnSlashArc() {
+  // --- Partikel ringan satu draw call untuk semua efek pertarungan ---
+  const PMAX = 700;
+  const pGeo = new THREE.BufferGeometry();
+  const pPos = new Float32Array(PMAX * 3);
+  const pCol = new Float32Array(PMAX * 3);
+  const pVel = new Float32Array(PMAX * 3);
+  const pLife = new Float32Array(PMAX);
+  const pGrav = new Float32Array(PMAX);
+  for (let i = 0; i < PMAX; i++) pPos[i * 3 + 1] = -50;
+  pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+  const _pCanvas = document.createElement("canvas");
+  _pCanvas.width = _pCanvas.height = 64;
+  const _pCtx = _pCanvas.getContext("2d");
+  const _pGrad = _pCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  _pGrad.addColorStop(0, "rgba(255,255,255,1)");
+  _pGrad.addColorStop(0.45, "rgba(255,255,255,0.85)");
+  _pGrad.addColorStop(1, "rgba(255,255,255,0)");
+  _pCtx.fillStyle = _pGrad;
+  _pCtx.fillRect(0, 0, 64, 64);
+  const pPoints = new THREE.Points(pGeo, new THREE.PointsMaterial({
+    size: 0.30, map: new THREE.CanvasTexture(_pCanvas), vertexColors: true,
+    transparent: true, opacity: 0.95, depthWrite: false,
+    blending: THREE.AdditiveBlending
+  }));
+  pPoints.frustumCulled = false;
+  scene.add(pPoints);
+  let pCursor = 0;
+  const _pc = new THREE.Color();
+  function spawnBurst(x, y, z, colorHex, count, speed, life, grav, upBias) {
+    _pc.setHex(colorHex);
+    for (let n = 0; n < count; n++) {
+      const i = pCursor; pCursor = (pCursor + 1) % PMAX;
+      const th = Math.random() * Math.PI * 2;
+      const ph = Math.acos(2 * Math.random() - 1);
+      const sp = speed * (0.35 + Math.random() * 0.85);
+      pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z;
+      pVel[i * 3] = Math.sin(ph) * Math.cos(th) * sp;
+      pVel[i * 3 + 1] = Math.cos(ph) * sp + (upBias || 0);
+      pVel[i * 3 + 2] = Math.sin(ph) * Math.sin(th) * sp;
+      const jitter = 0.8 + Math.random() * 0.45;
+      pCol[i * 3] = _pc.r * jitter; pCol[i * 3 + 1] = _pc.g * jitter; pCol[i * 3 + 2] = _pc.b * jitter;
+      pLife[i] = life * (0.6 + Math.random() * 0.7);
+      pGrav[i] = grav;
+    }
+  }
+  function updateParticles(dt) {
+    for (let i = 0; i < PMAX; i++) {
+      if (pLife[i] <= 0) continue;
+      pLife[i] -= dt;
+      if (pLife[i] <= 0) { pPos[i * 3 + 1] = -50; continue; }
+      pVel[i * 3 + 1] -= pGrav[i] * dt;
+      pPos[i * 3] += pVel[i * 3] * dt;
+      pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt;
+      pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+    }
+    pGeo.attributes.position.needsUpdate = true;
+    pGeo.attributes.color.needsUpdate = true;
+  }
+  // --- Bom Klee (skill) & ledakan ---
+  const bombs = [];
+  let camShake = 0;
+  function explodeAt(x, y, z, big) {
+    spawnBurst(x, y, z, 0xffa940, big ? 90 : 55, big ? 6.5 : 5.0, 0.8, 7, 2.2);
+    spawnBurst(x, y, z, 0xffe066, big ? 50 : 30, 3.6, 0.6, 5, 1.6);
+    spawnBurst(x, y, z, 0xff6b4a, big ? 40 : 24, 4.4, 0.9, 6, 1.2);
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(big ? 1.15 : 0.85, 14, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffd98a, transparent: true, opacity: 0.85, depthWrite: false }));
+    flash.position.set(x, y, z);
+    scene.add(flash);
+    vfxList.push({ mesh: flash, t: 0, dur: 0.30, maxScale: big ? 2.6 : 2.0, type: "flash" });
+    camShake = Math.min(0.35, camShake + (big ? 0.22 : 0.13));
+  }
+  function throwBomb() {
+    const fwdX = Math.sin(player.rotation.y), fwdZ = Math.cos(player.rotation.y);
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.30, 14, 12),
+      new THREE.MeshLambertMaterial({ color: 0xc23a28 }));
+    body.castShadow = true;
+    g.add(body);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.055, 7, 18),
+      new THREE.MeshLambertMaterial({ color: 0xfff3d6 }));
+    band.rotation.x = Math.PI / 2;
+    g.add(band);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.13, 0.16, 8),
+      new THREE.MeshLambertMaterial({ color: 0x5e4028 }));
+    cap.position.y = 0.32;
+    g.add(cap);
+    const spark = new THREE.Mesh(new THREE.SphereGeometry(0.07, 7, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffe066 }));
+    spark.position.y = 0.46;
+    g.add(spark);
+    g.position.set(player.position.x + fwdX * 0.5, player.position.y + 1.35, player.position.z + fwdZ * 0.5);
+    scene.add(g);
+    bombs.push({ mesh: g, vx: fwdX * 6.4, vy: 5.6, vz: fwdZ * 6.4, bounces: 0, spin: 0 });
+  }
+  function updateBombs(dt) {
+    for (let i = bombs.length - 1; i >= 0; i--) {
+      const b = bombs[i];
+      b.vy -= 15.5 * dt;
+      b.mesh.position.x += b.vx * dt;
+      b.mesh.position.y += b.vy * dt;
+      b.mesh.position.z += b.vz * dt;
+      b.spin += dt * 9;
+      b.mesh.rotation.x = b.spin;
+      if (Math.random() < 0.75) {
+        spawnBurst(b.mesh.position.x, b.mesh.position.y + 0.42, b.mesh.position.z, 0xffc94d, 2, 0.7, 0.35, 2, 0.6);
+      }
+      const gy = Math.max(-0.05, getTerrainHeight(b.mesh.position.x, b.mesh.position.z)) + 0.30;
+      if (b.mesh.position.y <= gy && b.vy < 0) {
+        b.mesh.position.y = gy;
+        if (b.bounces >= 1) {
+          explodeAt(b.mesh.position.x, gy + 0.25, b.mesh.position.z, false);
+          sfxUlt();
+          scene.remove(b.mesh);
+          bombs.splice(i, 1);
+        } else {
+          b.bounces++;
+          b.vy = Math.abs(b.vy) * 0.48;
+          b.vx *= 0.62; b.vz *= 0.62;
+          spawnBurst(b.mesh.position.x, gy, b.mesh.position.z, 0xffa940, 16, 2.6, 0.5, 6, 1.8);
+          sfxSlash();
+        }
+      }
+    }
+  }
+  // --- Bayangan dash (afterimage) ---
+  const ghosts = [];
+  let ghostTimer = 0;
+  function spawnGhost() {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.42, depthWrite: false }));
+    m.scale.set(0.85, 1.75, 0.85);
+    m.position.set(player.position.x, player.position.y + 0.78, player.position.z);
+    m.rotation.y = player.rotation.y;
+    scene.add(m);
+    ghosts.push({ mesh: m, t: 0 });
+  }
+  function updateGhosts(dt) {
+    for (let i = ghosts.length - 1; i >= 0; i--) {
+      const gh = ghosts[i];
+      gh.t += dt;
+      gh.mesh.material.opacity = 0.42 * Math.max(0, 1 - gh.t / 0.34);
+      gh.mesh.scale.setScalar(1 + gh.t * 0.7);
+      if (gh.t > 0.34) { scene.remove(gh.mesh); ghosts.splice(i, 1); }
+    }
+  }
+  // --- Keadaan animasi aksi (kombo/skill/ulti) ---
+  const act = { kind: "", t: 0, dur: 0, combo: 0, comboWindow: 0 };
+  let ultRain = 0;
+  window._hkAct = act;
+
+  function spawnSlashArc(colorHex, combo) {
     const arc = new THREE.Mesh(
-      new THREE.RingGeometry(0.9, 1.35, 14, 1, -0.9, 1.8),
-      new THREE.MeshBasicMaterial({ color: 0xe6faff, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false })
+      new THREE.RingGeometry(0.85, 1.5, 18, 1, -1.05, 2.1),
+      new THREE.MeshBasicMaterial({ color: colorHex || 0xe6faff, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending })
     );
-    arc.rotation.x = -Math.PI / 2;
+    arc.rotation.x = -Math.PI / 2 + (combo === 1 ? 0.35 : combo === 2 ? 0 : -0.35);
     arc.position.set(player.position.x, player.position.y + 0.95, player.position.z);
-    arc.rotation.z = -player.rotation.y + Math.PI / 2;
+    arc.rotation.z = -player.rotation.y + Math.PI / 2 + (combo === 1 ? 0.9 : combo === 2 ? 0 : -0.9);
     scene.add(arc);
-    vfxList.push({ mesh: arc, t: 0, dur: 0.22, maxScale: 1.45, type: "slash" });
+    vfxList.push({ mesh: arc, t: 0, dur: 0.26, maxScale: combo === 2 ? 2.1 : 1.6, type: "slash", spin: combo === 1 ? -7 : 7 });
   }
 
   // ------------------------------------------------------------------
@@ -4297,32 +4449,63 @@
     sfxJump();
   }
   function doAttack() {
+    // Kombo 3 pukulan: kanan, kiri, putaran penuh
+    act.combo = act.comboWindow > 0 ? (act.combo + 1) % 3 : 0;
+    act.comboWindow = 0.85;
+    act.kind = "atk" + act.combo;
+    act.t = 0;
+    act.dur = act.combo === 2 ? 0.52 : 0.38;
     state.slashTimer = 0.24;
-    spawnSlashArc();
+    const cols = [0xffd98a, 0xffa940, 0xff6b4a];
+    spawnSlashArc(cols[act.combo], act.combo);
+    const fx = player.position.x + Math.sin(player.rotation.y) * 1.15;
+    const fz = player.position.z + Math.cos(player.rotation.y) * 1.15;
+    spawnBurst(fx, player.position.y + 0.95, fz, cols[act.combo], act.combo === 2 ? 34 : 18, 3.4, 0.45, 4, 0.8);
+    if (act.combo === 2) {
+      spawnRing(0xffa940, 2.6, 0.4, 0.18);
+      camShake = Math.min(0.3, camShake + 0.08);
+    }
+    // Lunge kecil ke depan supaya pukulan terasa berbobot
+    velX += Math.sin(player.rotation.y) * (act.combo === 2 ? 3.4 : 2.2);
+    velZ += Math.cos(player.rotation.y) * (act.combo === 2 ? 3.4 : 2.2);
     sfxSlash();
   }
   function doEvade() {
     if (state.cdEvade > 0 || state.stamina < 20) return;
     state.stamina -= 20;
     state.cdEvade = 0.9;
-    state.dashTimer = 0.22;
-    spawnRing(0xffffff, 1.5, 0.28, 0.15);
+    state.dashTimer = 0.30;
+    act.kind = "dash"; act.t = 0; act.dur = 0.34;
+    spawnRing(0x9fe8ff, 1.7, 0.3, 0.15);
+    spawnBurst(player.position.x, player.position.y + 0.5, player.position.z, 0xbfefff, 16, 2.4, 0.4, 1, 0.4);
     sfxDash();
   }
   function doSkill() {
     if (state.cdSkill > 0) return;
     state.cdSkill = 3.0;
-    spawnRing(0x6ee7ff, 3.8, 0.55, 0.2);
-    sfxFrost();
-    showToast("Frost Burst!");
+    act.kind = "skill"; act.t = 0; act.dur = 0.62;
+    throwBomb();
+    // Klee melompat kecil mundur saat melempar, seperti di Genshin
+    if (state.grounded) { state.velY = 3.4; state.grounded = false; }
+    velX -= Math.sin(player.rotation.y) * 1.6;
+    velZ -= Math.cos(player.rotation.y) * 1.6;
+    spawnBurst(player.position.x, player.position.y + 0.3, player.position.z, 0xffc94d, 18, 2.2, 0.5, 3, 1.4);
+    sfxDash();
+    showToast("💣 Jumpy Dumpty!");
   }
   function doUlt() {
     if (state.cdUlt > 0) return;
     state.cdUlt = 6.0;
-    spawnRing(0xffa940, 6.2, 0.75, 0.25);
-    spawnRing(0xffe066, 4.4, 0.6, 0.45);
+    act.kind = "ult"; act.t = 0; act.dur = 1.15;
+    ultRain = 2.6; // hujan kembang api di sekitar Klee
+    spawnRing(0xffa940, 6.4, 0.8, 0.25);
+    spawnRing(0xffe066, 4.6, 0.65, 0.5);
+    spawnBurst(player.position.x, player.position.y + 1.0, player.position.z, 0xffa940, 70, 5.5, 0.9, 5, 3.2);
+    spawnBurst(player.position.x, player.position.y + 1.0, player.position.z, 0xff8fb3, 40, 4.2, 1.0, 4, 2.6);
+    if (state.grounded) { state.velY = 5.2; state.grounded = false; }
+    camShake = Math.min(0.4, camShake + 0.16);
     sfxUlt();
-    showToast("Solar Flame!");
+    showToast("🎆 Sparks 'n' Splash!");
   }
 
   document.getElementById("btn-atk").addEventListener("pointerdown", (e) => { e.stopPropagation(); initAudio(); doAttack(); });
@@ -5022,7 +5205,51 @@
     }
 
     // Attack gesture trigger
-    if (state.slashTimer > 0) { state.slashTimer -= dt; if (waveTimer <= 0.05) waveTimer = 3.0; }
+    if (state.slashTimer > 0) state.slashTimer -= dt;
+    if (act.comboWindow > 0) act.comboWindow -= dt;
+    // Animasi aksi lincah: ayunan lengan besar, putaran badan, lompatan
+    if (act.kind && kleeBones.armR) {
+      act.t += dt;
+      const k = Math.min(1, act.t / act.dur);
+      const ease = Math.sin(k * Math.PI);            // naik-turun halus
+      const swing = Math.sin(k * Math.PI * 1.15);    // ayunan utama
+      if (act.kind === "atk0" || act.kind === "atk1") {
+        const dir = act.kind === "atk0" ? 1 : -1;
+        const arm = dir > 0 ? kleeBones.armR : kleeBones.armL;
+        const elb = dir > 0 ? kleeBones.elbowR : kleeBones.elbowL;
+        rotateBoneModel(arm, 1, 0, 0, -2.5 * swing);
+        rotateBoneModel(arm, 0, 0, 1, dir * 0.7 * ease);
+        rotateBoneModel(elb, 1, 0, 0, -0.4 * ease);
+        rotateBoneModel(kleeBones.chest, 0, 1, 0, dir * 0.55 * swing);
+        charRoot.rotation.x += 0.20 * ease;
+      } else if (act.kind === "atk2") {
+        // Putaran penuh 360 derajat
+        charRoot.rotation.y = -k * Math.PI * 2;
+        rotateBoneModel(kleeBones.armR, 0, 0, 1, -1.9 * ease);
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, 1.9 * ease);
+        charRoot.rotation.x += 0.12 * ease;
+      } else if (act.kind === "skill") {
+        // Lempar bom: lengan kanan ke atas lalu mengayun ke depan
+        const wind = k < 0.4 ? -(k / 0.4) : -1 + ((k - 0.4) / 0.6) * 2.2;
+        rotateBoneModel(kleeBones.armR, 1, 0, 0, wind * 1.7);
+        rotateBoneModel(kleeBones.elbowR, 1, 0, 0, -0.7 * ease);
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.9 * ease);
+        rotateBoneModel(kleeBones.chest, 0, 1, 0, 0.4 * ease);
+        charRoot.rotation.x += 0.14 * ease;
+      } else if (act.kind === "ult") {
+        // Lompat berputar, kedua tangan ke atas memanggil kembang api
+        charRoot.rotation.y = -Math.sin(k * Math.PI) * Math.PI * 1.5;
+        rotateBoneModel(kleeBones.armR, 0, 0, 1, -2.6 * ease);
+        rotateBoneModel(kleeBones.armL, 0, 0, 1, 2.6 * ease);
+        rotateBoneModel(kleeBones.chest, 1, 0, 0, -0.22 * ease);
+      } else if (act.kind === "dash") {
+        // Condong jauh ke depan, lengan menyapu ke belakang
+        charRoot.rotation.x += 0.38 * ease;
+        rotateBoneModel(kleeBones.armR, 1, 0, 0, 1.15 * ease);
+        rotateBoneModel(kleeBones.armL, 1, 0, 0, 1.15 * ease);
+      }
+      if (k >= 1) { act.kind = ""; charRoot.rotation.y = 0; }
+    }
 
     // Vertical gravity & ground clamping
     let groundY;
@@ -5242,9 +5469,39 @@
     }
     }
 
+    // Efek pertarungan: partikel, bom, bayangan dash, hujan ulti
+    updateParticles(dt);
+    updateBombs(dt);
+    updateGhosts(dt);
+    if (state.dashTimer > 0) {
+      ghostTimer -= dt;
+      if (ghostTimer <= 0) { spawnGhost(); ghostTimer = 0.045; }
+    }
+    if (ultRain > 0) {
+      ultRain -= dt;
+      if (Math.random() < 0.55) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 1.6 + Math.random() * 4.6;
+        const ex = player.position.x + Math.cos(ang) * rad;
+        const ez = player.position.z + Math.sin(ang) * rad;
+        const ey = Math.max(0, getTerrainHeight(ex, ez)) + 0.5 + Math.random() * 1.6;
+        const cols = [0xffa940, 0xffe066, 0xff8fb3, 0xff6b4a];
+        spawnBurst(ex, ey, ez, cols[Math.floor(Math.random() * 4)], 26, 3.6, 0.7, 6, 1.4);
+        if (Math.random() < 0.3) explodeAt(ex, ey - 0.3, ez, false);
+      }
+    }
     // Update VFX
     for (let i = vfxList.length - 1; i >= 0; i--) {
       const v = vfxList[i];
+        if (v.type === "flash") {
+          v.t += dt;
+          const fk = v.t / v.dur;
+          v.mesh.scale.setScalar(0.4 + fk * v.maxScale);
+          v.mesh.material.opacity = 0.85 * (1 - fk);
+          if (fk >= 1) { scene.remove(v.mesh); vfxList.splice(i, 1); }
+          continue;
+        }
+        if (v.spin) v.mesh.rotation.z += v.spin * dt;
       v.t += dt;
       const p = v.t / v.dur;
       if (p >= 1) {
@@ -5281,7 +5538,12 @@
       }
     }
     if (camY < minCamY) camY = minCamY;
-    camera.position.set(camX, camY, camZ);
+    if (camShake > 0.001) {
+      camShake *= Math.max(0, 1 - dt * 7);
+      camera.position.set(camX + (Math.random() - 0.5) * camShake, camY + (Math.random() - 0.5) * camShake, camZ);
+    } else {
+      camera.position.set(camX, camY, camZ);
+    }
     const _targetFov = (typeof smoothMag !== 'undefined' && smoothMag > 0.75) ? 56.0 : ((state.dashTimer > 0) ? 58.0 : 52.0);
     if (Math.abs(camera.fov - _targetFov) > 0.08) {
       camera.fov += (_targetFov - camera.fov) * Math.min(1, dt * 6.5);
