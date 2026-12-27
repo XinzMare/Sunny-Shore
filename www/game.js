@@ -3082,7 +3082,7 @@
   // tekukan siku rileks, dan napas idle yang halus.
   const kleeBones = {};
   let armPhase = 0, armAmp = 0, armWeight = 1;
-  let sitWeight = 0, lastSeatH = 0.49;
+  let sitWeight = 0, lastSeatH = 0.49, lastSitMs = 0;
   const _bq1 = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bq3 = new THREE.Quaternion();
   const _bAxis = new THREE.Vector3();
   function rotateBoneModel(bone, ax, ay, az, angle) {
@@ -3969,22 +3969,25 @@
       // Paha mendatar, betis menggantung berayun, tangan di pangkuan,
       // badan turun sampai pas di dudukan kursi/bangku.
       if (isSitting && activeSeat) lastSeatH = activeSeat.seatH || 0.49;
-      sitWeight += ((isSitting ? 1 : 0) - sitWeight) * Math.min(1, dt * 4.5);
+      const _nowMs = performance.now();
+      const _realDt = lastSitMs ? Math.min(0.25, (_nowMs - lastSitMs) / 1000) : dt;
+      lastSitMs = _nowMs;
+      sitWeight += ((isSitting ? 1 : 0) - sitWeight) * Math.min(1, _realDt * 4.5);
       if (sitWeight < 0.001) sitWeight = isSitting ? sitWeight : 0;
       if (window._hkGlbModel) {
-        const drop = Math.max(0.2, 1.09 - lastSeatH);
+        const drop = Math.max(0.2, 1.00 - lastSeatH);
         window._hkGlbModel.position.y = 0.01 - sitWeight * drop;
-        window._hkGlbModel.position.z = -0.07 * sitWeight;
+        window._hkGlbModel.position.z = 0.13 * sitWeight;
       }
       if (sitWeight > 0.01 && kleeBones.legL) {
         const sw = sitWeight;
         const dangle = Math.sin(elapsed * 2.3) * 0.20 * sw;
         const dangle2 = Math.sin(elapsed * 2.3 + Math.PI) * 0.20 * sw;
         // Paha ke depan mendatar, lutut menekuk, kaki menggantung
-        rotateBoneModel(kleeBones.legL, 1, 0, 0, -1.42 * sw);
-        rotateBoneModel(kleeBones.legR, 1, 0, 0, -1.42 * sw);
-        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, 1.30 * sw + dangle);
-        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, 1.30 * sw + dangle2);
+        rotateBoneModel(kleeBones.legL, 1, 0, 0, -1.28 * sw);
+        rotateBoneModel(kleeBones.legR, 1, 0, 0, -1.28 * sw);
+        rotateBoneModel(kleeBones.kneeL, 1, 0, 0, 1.18 * sw + dangle);
+        rotateBoneModel(kleeBones.kneeR, 1, 0, 0, 1.18 * sw + dangle2);
         rotateBoneModel(kleeBones.ankleL, 1, 0, 0, 0.25 * sw - dangle * 0.5);
         rotateBoneModel(kleeBones.ankleR, 1, 0, 0, 0.25 * sw - dangle2 * 0.5);
         // Kaki sedikit terbuka rileks
