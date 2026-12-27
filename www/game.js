@@ -2500,6 +2500,7 @@
       [[x1, z1, y1], [x2, z2, y2]].forEach(p => {
         const pole = cyl(0.05, 0.06, 3.4, poleMat, p[0], p[2] - 1.7, p[1], 6);
         scene.add(pole);
+        circleColliders.push({ x: p[0], z: p[1], r: 0.35 });
       });
       const cols = [0xff6b9d, 0xffd166, 0x4fd8c8, 0xff8c42, 0x9b8cf2, 0x95d45a];
       const flags = new THREE.Group();
@@ -2533,6 +2534,7 @@
         log.rotation.z = Math.PI / 2; g.add(log);
       }
       put(g, wx, wz, 0, a);
+      circleColliders.push({ x: wx, z: wz, r: 0.85 });
       const bx = h[0] + Math.cos(a + 2.2) * 5.4, bz = h[1] + Math.sin(a + 2.2) * 5.4;
       if (clearSpot(bx, bz, 4)) {
         const barrel = cyl(0.34, 0.38, 0.85, wood, 0, 0.43, 0, 10);
@@ -2551,6 +2553,7 @@
         if (distToRail(x, z) < 3.0) continue;
         const post = box(0.09, 0.62, 0.09, M(0xf5efe2), x, getTerrainHeight(x, z) + 0.31, z);
         post.rotation.y = -a; scene.add(post);
+        circleColliders.push({ x: x, z: z, r: 0.42 });
       }
     }
     gardenFence(-10.2, 0.5, 7.2, 0.3);
@@ -2579,7 +2582,7 @@
         cones.setMatrixAt(placed * 2, dummy.matrix);
         dummy.position.y = y + (1.6 + 3.1) * sc; dummy.scale.setScalar(sc * 0.68);
         dummy.updateMatrix(); cones.setMatrixAt(placed * 2 + 1, dummy.matrix);
-        if (placed % 3 === 0) circleColliders.push({ x: x, z: z, r: 0.55 });
+        circleColliders.push({ x: x, z: z, r: 0.55 });
         placed++;
       }
       trunks.count = placed; cones.count = placed * 2;
@@ -2737,6 +2740,7 @@
       const hole = cyl(0.11, 0.11, 0.04, M(0x3a2a1c), 0, 2.52, 0.28, 10);
       hole.rotation.x = Math.PI / 2; g.add(hole);
       put(g, p[0], p[1], 0, rnd() * 6);
+      circleColliders.push({ x: p[0], z: p[1], r: 0.35 });
     });
 
     // Sarang lebah dekat ladang & bunga
@@ -2774,9 +2778,11 @@
       const z = -90 + rnd() * 185;
       const x = shorelineX(z) - 8 - rnd() * 44;
       if (!clearSpot(x, z, 6)) continue;
-      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.35 + rnd() * 0.75), stoneMat);
+      const rockR = 0.35 + rnd() * 0.75;
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rockR), stoneMat);
       rock.scale.y = 0.72;
       put(rock, x, z, 0.16, rnd() * 6);
+      circleColliders.push({ x: x, z: z, r: rockR * 0.9 });
       if (rnd() < 0.5) {
         const mg = new THREE.Group();
         mg.add(cyl(0.07, 0.09, 0.28, M(0xfff3df), 0, 0.14, 0, 7));
@@ -2822,6 +2828,7 @@
         if (distToRail(x, z) < 3) continue;
         const post = box(0.1, 0.85, 0.1, wood, x, getTerrainHeight(x, z) + 0.42, z);
         post.rotation.y = -a; scene.add(post);
+        circleColliders.push({ x: x, z: z, r: 0.45 });
       }
       for (let i = 0; i < 7; i++) {
         const sheep = new THREE.Group();
@@ -6344,6 +6351,13 @@
           player.position.z >= stationPlatform.zMin && player.position.z <= stationPlatform.zMax) {
         groundY = Math.max(groundY, stationPlatform.yTop);
       }
+      // Jembatan lengkung kolam bebek
+      if (Math.abs(player.position.x + 36) < 0.95 &&
+          player.position.z > -7.0 && player.position.z < -1.4) {
+        const bt = (player.position.z + 6.8) / 5.2;
+        const bridgeY = getTerrainHeight(-36, -4.2) + 0.22 + Math.sin(Math.max(0, Math.min(1, bt)) * Math.PI) * 0.55;
+        groundY = Math.max(groundY, bridgeY);
+      }
       if (pierBounds &&
           player.position.x >= pierBounds.xMin && player.position.x <= pierBounds.xMax &&
           player.position.z >= pierBounds.zMin && player.position.z <= pierBounds.zMax) {
@@ -6382,7 +6396,9 @@
         spawnBurst(player.position.x, player.position.y + 0.08, player.position.z, 0xe8dcc0, 16, 2.2, 0.5, 5, 0.9);
       }
     } else {
-      player.position.y += (groundY - player.position.y) * Math.min(1, dt * 18);
+      const dy = groundY - player.position.y;
+      if (Math.abs(dy) > 0.45) player.position.y = groundY;
+      else player.position.y += dy * Math.min(1, dt * 22);
     }
 
     // Cooldowns & stamina regen
