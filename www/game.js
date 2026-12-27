@@ -3946,6 +3946,18 @@
   const chestPos = { x: -5.6, z: -15.8 };
   const chestGroup = new THREE.Group();
   let chestOpened = false;
+  const _save = (function () {
+    try { return JSON.parse(localStorage.getItem("sunny-shore-save") || "{}"); }
+    catch (e) { return {}; }
+  })();
+  function saveProgress() {
+    try {
+      localStorage.setItem("sunny-shore-save", JSON.stringify({
+        cottage: !!state.visitedCottage, shrine: !!state.visitedShrine,
+        chest: !!chestOpened, northChest: !!northChestOpened
+      }));
+    } catch (e) {}
+  }
   (function buildChest() {
     chestGroup.position.set(chestPos.x, getTerrainHeight(chestPos.x, chestPos.z), chestPos.z);
     chestGroup.rotation.y = 0.55;
@@ -5900,6 +5912,18 @@
     }
   }
   window._hkSetHour = function (h) { gameHour = ((h % 24) + 24) % 24; applyClock(); };
+  (function restoreProgress() {
+    if (_save.cottage) {
+      state.visitedCottage = true;
+      const q = document.getElementById("q1"); if (q) q.classList.add("quest-done");
+    }
+    if (_save.shrine) {
+      state.visitedShrine = true;
+      const q = document.getElementById("q2"); if (q) q.classList.add("quest-done");
+    }
+    if (_save.chest) chestOpened = true;
+    if (_save.northChest) northChestOpened = true;
+  })();
   window._hkStats = function () {
     let meshes = 0; scene.traverse(function (o) { if (o.isMesh) meshes++; });
     return { colliders: circleColliders.length, meshes: meshes,
@@ -6934,7 +6958,7 @@
     // Quest landmark checks (beach dimension only!)
     if (currentDim === "beach") {
     if (!state.visitedCottage && Math.hypot(player.position.x - cottage.x, player.position.z - cottage.z) < 6.8) {
-      state.visitedCottage = true;
+      state.visitedCottage = true; saveProgress();
       const _q1 = document.getElementById("q1"); if (_q1) _q1.classList.add("quest-done");
       sfxChime();
       showToast("Cottage Pantai ditemukan!");
@@ -6952,21 +6976,21 @@
       extraWindmillBlades[wi].rotation.x += dt * (0.48 + wi * 0.12);
     }
     if (northChestGroup && !northChestOpened && Math.hypot(player.position.x - northChestPos.x, player.position.z - northChestPos.z) < 2.4) {
-      northChestOpened = true;
+      northChestOpened = true; saveProgress();
       northChestGroup.scale.set(1.08, 0.72, 1.08);
       spawnRing(0xffa6c9, 4.2, 0.65, 0.3);
       sfxChime();
       showToast("Peti Sakura Utara terbuka! +160 Primogems");
     }
     if (!chestOpened && Math.hypot(player.position.x - chestPos.x, player.position.z - chestPos.z) < 2.2) {
-      chestOpened = true;
+      chestOpened = true; saveProgress();
       chestGroup.scale.set(1.06, 0.72, 1.06);
       spawnRing(0xffe066, 3.6, 0.65, 0.3);
       sfxChime();
       showToast("Peti harta terbuka! +100 Primogems");
     }
     if (!state.visitedShrine && Math.hypot(player.position.x - shrinePos.x, player.position.z - shrinePos.z) < 3.2) {
-      state.visitedShrine = true;
+      state.visitedShrine = true; saveProgress();
       const _q2 = document.getElementById("q2"); if (_q2) _q2.classList.add("quest-done");
       state.cdUlt = 0; state.cdSkill = 0; state.stamina = 100;
       spawnRing(0x70f2ff, 5.2, 0.7, 0.35);

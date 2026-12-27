@@ -1045,6 +1045,16 @@
 
     let lang = "ID";
     let menuMuted = false;
+    try {
+      const prefs = JSON.parse(localStorage.getItem("sunny-shore-prefs") || "{}");
+      if (prefs.lang === "EN" || prefs.lang === "ID") lang = prefs.lang;
+      menuMuted = !!prefs.muted;
+    } catch (e) {}
+    function savePrefs() {
+      try { localStorage.setItem("sunny-shore-prefs", JSON.stringify({ lang: lang, muted: menuMuted })); } catch (e) {}
+    }
+    langBadge.textContent = lang;
+    soundBtn.classList.toggle("is-muted", menuMuted);
 
     const T = {
       ID: {
@@ -1103,6 +1113,7 @@
     });
 
     function syncGameMute() {
+      savePrefs();
       soundBtn.classList.toggle("is-muted", menuMuted);
       if (typeof window._ssSetMuted === "function") {
         window._ssSetMuted(menuMuted);
@@ -1150,6 +1161,7 @@
     // Language toggle ID <-> EN
     document.getElementById("mm-lang").addEventListener("click", function () {
       lang = lang === "ID" ? "EN" : "ID";
+      savePrefs();
       langBadge.textContent = lang;
     });
 
@@ -1179,6 +1191,7 @@
       document.getElementById("mm-set-fs").addEventListener("click", toggleFullscreen);
       document.getElementById("mm-set-lng").addEventListener("click", function () {
         lang = lang === "ID" ? "EN" : "ID";
+        savePrefs();
         langBadge.textContent = lang;
         this.textContent = lang;
       });
