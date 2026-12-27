@@ -4125,6 +4125,13 @@
           else if (o.name.indexOf("Right_ankle") === 0) kleeBones.ankleR = o;
           else if (o.name.indexOf("Head") === 0) kleeBones.head = o;
           else if (o.name.indexOf("Spine") === 0) kleeBones.spine = o;
+          else if (o.name.indexOf("Hips") === 0) kleeBones.hips = o;
+          else if (o.name.indexOf("+HairS_L") === 0 && !kleeBones.hairL) kleeBones.hairL = o;
+          else if (o.name.indexOf("+HairS_R") === 0 && !kleeBones.hairR) kleeBones.hairR = o;
+          else if (o.name.indexOf("+HatB") === 0) kleeBones.hat = o;
+          else if (o.name.indexOf("+BagB") === 0) kleeBones.bag = o;
+          else if (o.name.indexOf("+EarF_L") === 0) kleeBones.earL = o;
+          else if (o.name.indexOf("+EarF_R") === 0) kleeBones.earR = o;
         });
         kleeMixer = new THREE.AnimationMixer(model);
         window._hkActions = kleeActions;
@@ -5265,6 +5272,85 @@
         rotateBoneModel(kleeBones.elbowR, 1, 0, 0, -0.55 * sw);
         rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.06 * sw);
         rotateBoneModel(kleeBones.armR, 0, 0, 1, -0.06 * sw);
+      }
+
+      // --- Lapisan kehidupan: bob, putaran dada, kepala, sekunder ---
+      {
+        const spdK = Math.min(1, actualSpeed / 5);
+        const yawRateL = dt > 0 ? (player.rotation.y - (window._hkPrevYawL || player.rotation.y)) / dt : 0;
+        window._hkPrevYawL = player.rotation.y;
+        const swingL = Math.sin(armPhase);
+        // Bob badan mengikuti langkah + dada berputar berlawanan pinggul
+        if (window._hkGlbModel && moving && state.grounded) {
+          window._hkGlbModel.position.y += Math.abs(Math.cos(armPhase)) * 0.035 * spdK;
+        }
+        if (kleeBones.chest) rotateBoneModel(kleeBones.chest, 0, 1, 0, swingL * 0.13 * spdK);
+        if (kleeBones.spine) rotateBoneModel(kleeBones.spine, 0, 0, 1, swingL * 0.05 * spdK);
+        if (kleeBones.hips) rotateBoneModel(kleeBones.hips, 0, 0, 1, -swingL * 0.06 * spdK);
+        // Kepala: idle menoleh-menoleh penasaran, bergerak mengangguk kecil
+        if (kleeBones.head && sitWeight < 0.5) {
+          const look = Math.sin(elapsed * 0.37) * Math.sin(elapsed * 0.13 + 1.7);
+          rotateBoneModel(kleeBones.head, 0, 1, 0, look * 0.42 * (1 - spdK));
+          rotateBoneModel(kleeBones.head, 0, 0, 1, Math.sin(elapsed * 0.53) * 0.07 * (1 - spdK) + swingL * 0.03 * spdK);
+          rotateBoneModel(kleeBones.head, 1, 0, 0, Math.abs(Math.cos(armPhase)) * 0.05 * spdK);
+        }
+        // Idle: geser berat badan pelan kiri-kanan
+        if (!moving && state.grounded && sitWeight < 0.5 && kleeBones.hips) {
+          rotateBoneModel(kleeBones.hips, 0, 0, 1, Math.sin(elapsed * 0.62) * 0.045);
+          if (window._hkGlbModel) window._hkGlbModel.position.y += Math.sin(elapsed * 1.55) * 0.006;
+        }
+        // Berputar di tempat: langkah kecil bergantian
+        if (!moving && state.grounded && Math.abs(yawRateL) > 1.6 && kleeBones.legL) {
+          const step = Math.sin(elapsed * 11) * Math.min(0.4, Math.abs(yawRateL) * 0.10);
+          rotateBoneModel(kleeBones.legL, 1, 0, 0, step);
+          rotateBoneModel(kleeBones.legR, 1, 0, 0, -step);
+          rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -Math.max(0, step) * 0.8);
+          rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -Math.max(0, -step) * 0.8);
+        }
+        // Di udara: kaki menekuk, tangan terangkat; jatuh: tangan mengibas
+        if (!state.grounded && kleeBones.legL) {
+          const fall = Math.max(0, Math.min(1, -state.velY / 6));
+          rotateBoneModel(kleeBones.legL, 1, 0, 0, 0.55);
+          rotateBoneModel(kleeBones.legR, 1, 0, 0, 0.30);
+          rotateBoneModel(kleeBones.kneeL, 1, 0, 0, -0.85);
+          rotateBoneModel(kleeBones.kneeR, 1, 0, 0, -0.55);
+          const flail = Math.sin(elapsed * 17) * 0.45 * fall;
+          rotateBoneModel(kleeBones.armL, 0, 0, 1, 2.15 + flail);
+          rotateBoneModel(kleeBones.armR, 0, 0, 1, -2.15 - flail);
+          rotateBoneModel(kleeBones.spine, 1, 0, 0, -0.10 - fall * 0.08);
+        }
+        // Mendarat: tangan membuka menyeimbangkan badan
+        if (landTimer > 0.12 && kleeBones.armL) {
+          const lk = Math.sin(Math.min(1, landTimer / 0.30) * Math.PI);
+          rotateBoneModel(kleeBones.armL, 0, 0, 1, 0.85 * lk);
+          rotateBoneModel(kleeBones.armR, 0, 0, 1, -0.85 * lk);
+          rotateBoneModel(kleeBones.spine, 1, 0, 0, 0.16 * lk);
+        }
+        // Mengarungi air dangkal: tangan mendayung + cipratan
+        if (moving && state.grounded && getTerrainHeight(player.position.x, player.position.z) < -0.04) {
+          const paddle = Math.sin(elapsed * 6.5) * 0.55;
+          rotateBoneModel(kleeBones.armL, 1, 0, 0, paddle);
+          rotateBoneModel(kleeBones.armR, 1, 0, 0, -paddle);
+          if (Math.random() < 0.35) {
+            spawnBurst(player.position.x, player.position.y + 0.12, player.position.z, 0xbfefff, 5, 1.5, 0.45, 6, 1.6);
+          }
+        }
+        // Sekunder: rambut, topi, ransel, telinga tertinggal gerak badan
+        const lagX = spdK * 0.34 + Math.sin(armPhase * 2) * 0.05 * spdK + (!state.grounded ? 0.30 : 0);
+        const lagZ = Math.max(-0.4, Math.min(0.4, -yawRateL * 0.055));
+        [kleeBones.hairL, kleeBones.hairR, kleeBones.earL, kleeBones.earR].forEach(function (b) {
+          if (!b) return;
+          rotateBoneModel(b, 1, 0, 0, lagX);
+          rotateBoneModel(b, 0, 0, 1, lagZ);
+        });
+        if (kleeBones.hat) {
+          rotateBoneModel(kleeBones.hat, 1, 0, 0, lagX * 0.45 + Math.sin(elapsed * 2.2) * 0.02);
+          rotateBoneModel(kleeBones.hat, 0, 0, 1, lagZ * 0.6);
+        }
+        if (kleeBones.bag) {
+          rotateBoneModel(kleeBones.bag, 1, 0, 0, lagX * 0.7 + Math.abs(Math.cos(armPhase)) * 0.10 * spdK);
+          rotateBoneModel(kleeBones.bag, 0, 0, 1, lagZ * 0.8 + swingL * 0.06 * spdK);
+        }
       }
     }
 
