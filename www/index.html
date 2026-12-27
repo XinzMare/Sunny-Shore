@@ -1104,8 +1104,7 @@
 
     function syncGameMute() {
       soundBtn.classList.toggle("is-muted", menuMuted);
-      const hudMute = document.getElementById("btn-mute");
-      if (hudMute && typeof window._ssSetMuted === "function") {
+      if (typeof window._ssSetMuted === "function") {
         window._ssSetMuted(menuMuted);
       }
     }
@@ -1422,10 +1421,12 @@
 
     function openPause() {
       if (mainMenu && !mainMenu.classList.contains("hidden")) return;
+      window._ssPaused = true;
       pauseMenu.classList.add("open");
       if (sceneCanvas) sceneCanvas.classList.add("ss-blurred");
     }
     function closePause() {
+      window._ssPaused = false;
       pauseMenu.classList.remove("open");
       if (sceneCanvas) sceneCanvas.classList.remove("ss-blurred");
     }

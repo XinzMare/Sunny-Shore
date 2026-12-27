@@ -2547,14 +2547,22 @@
 
     // Pagar kebun rendah mengelilingi sebagian rumah
     function gardenFence(cx, cz, r, gapA) {
+      const spots = [];
       for (let a = 0; a < Math.PI * 2; a += 0.16) {
         if (Math.abs(((a - gapA + Math.PI * 3) % (Math.PI * 2)) - Math.PI) < 0.22) continue;
         const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
         if (distToRail(x, z) < 3.0) continue;
-        const post = box(0.09, 0.62, 0.09, M(0xf5efe2), x, getTerrainHeight(x, z) + 0.31, z);
-        post.rotation.y = -a; scene.add(post);
+        spots.push([x, z, -a]);
         circleColliders.push({ x: x, z: z, r: 0.42 });
       }
+      const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 0.62, 0.09), M(0xf5efe2), spots.length);
+      const dummy = new THREE.Object3D();
+      spots.forEach((sp, i) => {
+        dummy.position.set(sp[0], getTerrainHeight(sp[0], sp[1]) + 0.31, sp[1]);
+        dummy.rotation.set(0, sp[2], 0); dummy.scale.setScalar(1);
+        dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix);
+      });
+      inst.castShadow = true; scene.add(inst);
     }
     gardenFence(-10.2, 0.5, 7.2, 0.3);
     gardenFence(-27, 63, 6.6, 2.4);
@@ -2823,13 +2831,21 @@
     // Domba merumput di lembah kincir angin + pagar kandang
     (function sheepPen() {
       const cx = -44, cz = 26;
+      const penSpots = [];
       for (let a = 0; a < Math.PI * 2; a += 0.14) {
         const x = cx + Math.cos(a) * 9, z = cz + Math.sin(a) * 7;
         if (distToRail(x, z) < 3) continue;
-        const post = box(0.1, 0.85, 0.1, wood, x, getTerrainHeight(x, z) + 0.42, z);
-        post.rotation.y = -a; scene.add(post);
+        penSpots.push([x, z, -a]);
         circleColliders.push({ x: x, z: z, r: 0.45 });
       }
+      const penInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.85, 0.1), wood, penSpots.length);
+      const penDummy = new THREE.Object3D();
+      penSpots.forEach((sp, i) => {
+        penDummy.position.set(sp[0], getTerrainHeight(sp[0], sp[1]) + 0.42, sp[1]);
+        penDummy.rotation.set(0, sp[2], 0); penDummy.scale.setScalar(1);
+        penDummy.updateMatrix(); penInst.setMatrixAt(i, penDummy.matrix);
+      });
+      penInst.castShadow = true; scene.add(penInst);
       for (let i = 0; i < 7; i++) {
         const sheep = new THREE.Group();
         const wool = new THREE.Mesh(new THREE.SphereGeometry(0.52, 10, 8), M(0xf7f3e8));
@@ -2900,15 +2916,22 @@
     function stonePath(x1, z1, x2, z2) {
       const len = Math.hypot(x2 - x1, z2 - z1);
       const n = Math.floor(len / 1.15);
+      const spots = [];
       for (let i = 0; i <= n; i++) {
         const t = i / n;
         const x = x1 + (x2 - x1) * t + (rnd() - 0.5) * 0.3;
         const z = z1 + (z2 - z1) * t + (rnd() - 0.5) * 0.3;
         if (distToRail(x, z) < 2.6) continue;
-        const stone = cyl(0.42 + rnd() * 0.18, 0.48 + rnd() * 0.18, 0.09, stoneMat, x, getTerrainHeight(x, z) + 0.05, z, 8);
-        stone.rotation.y = rnd() * 6;
-        scene.add(stone);
+        spots.push([x, z, 0.85 + rnd() * 0.4, rnd() * 6]);
       }
+      const inst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.46, 0.52, 0.09, 8), stoneMat, spots.length);
+      const dummy = new THREE.Object3D();
+      spots.forEach((sp, i) => {
+        dummy.position.set(sp[0], getTerrainHeight(sp[0], sp[1]) + 0.05, sp[1]);
+        dummy.rotation.set(0, sp[3], 0); dummy.scale.set(sp[2], 1, sp[2]);
+        dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix);
+      });
+      inst.receiveShadow = true; scene.add(inst);
     }
     stonePath(pathCenterX(0), 0, -8, 0.5);
     stonePath(pathCenterX(63), 63, -24, 63);
@@ -3554,7 +3577,6 @@
       const b1 = box(1.9, 0.20, 0.08, wood, 0, 0.88, -0.36); b1.rotation.x = 0.16; g.add(b1);
       const b2 = box(1.9, 0.20, 0.08, wood, 0, 1.18, -0.41); b2.rotation.x = 0.16; g.add(b2);
       put(g, x, z, 0, yaw);
-      circleColliders.push({ x: x, z: z, r: 0.85 });
       sitSpots.push({ x: x, z: z, y: getTerrainHeight(x, z), yaw: yaw, name: name, seatH: 0.53 });
     }
     viewBench(-24, -62, Math.PI / 2, "Bangku Bunga Matahari");
@@ -5539,6 +5561,7 @@
     if (e.code === "ShiftLeft" || e.code === "ShiftRight") doEvade();
   });
   window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+  window.addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
 
   // True Multi-Touch Camera Orbit + Independent Virtual Joystick
   // Each finger is tracked strictly by its own pointerId so Analog + Camera + Buttons work simultaneously!
@@ -5681,7 +5704,13 @@
   }
 
   // Actions
+  function uiBlocking() {
+    if (window._ssPaused) return true;
+    const mm = document.getElementById("ss-main-menu");
+    return !!(mm && !mm.classList.contains("hidden") && mm.style.display !== "none");
+  }
   function doJump() {
+    if (uiBlocking()) return;
     if (isSitting) { toggleSit(); return; }
     if (state.grounded) {
       if (jumpCharge >= 0) return;
@@ -5705,7 +5734,7 @@
     }
   }
   function doAttack() {
-    if (isSitting) return;
+    if (isSitting || uiBlocking()) return;
     // Kombo 3 pukulan: kanan, kiri, putaran penuh
     act.combo = act.comboWindow > 0 ? (act.combo + 1) % 3 : 0;
     act.comboWindow = 0.85;
@@ -5728,7 +5757,7 @@
     sfxSlash();
   }
   function doEvade() {
-    if (isSitting) return;
+    if (isSitting || uiBlocking()) return;
     if (state.cdEvade > 0 || state.stamina < 20) return;
     state.stamina -= 20;
     state.cdEvade = 0.9;
@@ -5739,7 +5768,7 @@
     sfxDash();
   }
   function doSkill() {
-    if (isSitting) return;
+    if (isSitting || uiBlocking()) return;
     if (state.cdSkill > 0) return;
     state.cdSkill = 3.0;
     act.kind = "skill"; act.t = 0; act.dur = 0.62;
@@ -5753,7 +5782,7 @@
     showToast("💣 Jumpy Dumpty!");
   }
   function doUlt() {
-    if (isSitting) return;
+    if (isSitting || uiBlocking()) return;
     if (state.cdUlt > 0) return;
     state.cdUlt = 6.0;
     act.kind = "ult"; act.t = 0; act.dur = 1.15;
@@ -5834,7 +5863,9 @@
     _curTime.skyMid = lerpHex(A[10], B[10], t, waterUniforms.uSkyColor.value).getHex();
     lerpHex(A[3], B[3], t, waterUniforms.uSunColor.value);
     const glow = lerpHex(A[11], B[11], t, _cA).getHex();
-    windowMats.forEach((m) => m.color.setHex(glow));
+    windowMats.forEach((m) => {
+      if (m.emissive) { m.emissive.setHex(glow); m.emissiveIntensity = 0.18 + _curTime.darkness * 0.85; }
+    });
     renderer.toneMappingExposure = L(12);
     _curTime.darkness = L(13);
     // Lintasan matahari: terbit di timur (laut, +X), terbenam di barat (-X)
@@ -5861,6 +5892,12 @@
     }
   }
   window._hkSetHour = function (h) { gameHour = ((h % 24) + 24) % 24; applyClock(); };
+  window._hkStats = function () {
+    let meshes = 0; scene.traverse(function (o) { if (o.isMesh) meshes++; });
+    return { colliders: circleColliders.length, meshes: meshes,
+      drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+      sitSpots: sitSpots.length, mapAnim: mapLifeAnim.length };
+  };
   function applyTimePreset(idx) {
     // Kompatibilitas: 0=Siang, 1=Senja, 2=Malam -> lompat jamnya
     gameHour = [12, 17.75, 21.5][idx] || 12;
@@ -6116,7 +6153,7 @@
 
   function tick(now) {
     rafId = requestAnimationFrame(tick);
-    const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000)) || 0;
+    const dt = window._ssPaused ? 0 : (Math.min(0.05, Math.max(0, (now - lastT) / 1000)) || 0);
     gameHour = (gameHour + dt / 45) % 24; // 1 jam game = 45 detik
     applyClock();
     lastT = now;
