@@ -5924,6 +5924,10 @@
     if (_save.chest) chestOpened = true;
     if (_save.northChest) northChestOpened = true;
   })();
+  window._ssToast = showToast;
+  window._hkState = state;
+  window._hkScene = scene;
+  window._hkTerrain = getTerrainHeight;
   window._hkStats = function () {
     let meshes = 0; scene.traverse(function (o) { if (o.isMesh) meshes++; });
     return { colliders: circleColliders.length, meshes: meshes,
@@ -8014,5 +8018,14 @@
       console.warn("Butterfly GLB load error:", err);
     });
   })();
+
+
+  // Sistem Inventory, Storage & Save
+  if (window.SunnyInventory) {
+    window.SunnyInventory.init({
+      player: player, scene: scene, state: state,
+      toast: showToast, terrainY: getTerrainHeight
+    });
+  }
 
 })();
