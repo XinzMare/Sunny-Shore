@@ -2517,6 +2517,40 @@
     beachWorld.add(flowers);
   })();
 
+  // Awan stylized pipih: sprite lembut melayang pelan di langit,
+  // memberi kedalaman seperti lukisan latar dongeng.
+  const cloudSprites = [];
+  (function buildClouds() {
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 128;
+    const ctx = c.getContext("2d");
+    function puff(x, y, r, a) {
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, "rgba(255,255,255," + a + ")");
+      g.addColorStop(0.65, "rgba(255,252,246," + (a * 0.75) + ")");
+      g.addColorStop(1, "rgba(255,252,246,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    }
+    puff(80, 82, 52, 0.95); puff(128, 64, 62, 1); puff(178, 84, 50, 0.95);
+    puff(104, 92, 46, 0.9); puff(154, 94, 44, 0.9);
+    // alas awan rata khas gaya lukisan
+    ctx.fillStyle = "rgba(255,252,246,0.85)";
+    ctx.beginPath(); ctx.ellipse(128, 98, 88, 20, 0, 0, Math.PI * 2); ctx.fill();
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0.82, depthWrite: false, fog: false });
+      const sp = new THREE.Sprite(mat);
+      const sc = 34 + Math.random() * 42;
+      sp.scale.set(sc, sc * 0.42, 1);
+      sp.position.set((Math.random() - 0.5) * 340, 42 + Math.random() * 30, (Math.random() - 0.5) * 340);
+      sp.userData.speed = 0.55 + Math.random() * 0.8;
+      scene.add(sp);
+      cloudSprites.push(sp);
+    }
+  })();
+
   // ------------------------------------------------------------------
   // Gunung latar belakang: geometri prosedural bergerigi (ridge noise)
   // jauh di luar area main. Di area main hanya ada bukit landai dari
@@ -3533,7 +3567,7 @@
     uTime: { value: 0 },
     sun: { value: new THREE.Vector3(0.45, 0.7, 0.55).normalize() },
     wind: { value: 0.65 },
-    tall: { value: 0.95 },
+    tall: { value: 1.22 },
     dry: { value: 0.30 },
     root: { value: new THREE.Color("#1f5a1e") },
     tip: { value: new THREE.Color("#5ec428") },
@@ -5516,6 +5550,12 @@
     }
     }
 
+    // Awan melayang pelan mengikuti angin
+    for (let ci = 0; ci < cloudSprites.length; ci++) {
+      const sp = cloudSprites[ci];
+      sp.position.x += sp.userData.speed * dt;
+      if (sp.position.x > 190) sp.position.x = -190;
+    }
     // Efek pertarungan: partikel, bom, bayangan dash, hujan ulti
     updateParticles(dt);
     if (bombDelay > 0) {
