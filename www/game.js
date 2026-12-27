@@ -4251,6 +4251,7 @@
   // --- Keadaan animasi aksi (kombo/skill/ulti) ---
   const act = { kind: "", t: 0, dur: 0, combo: 0, comboWindow: 0 };
   let ultRain = 0;
+  let bombDelay = -1; // bom lepas saat ayunan tangan mencapai puncak
   window._hkAct = act;
 
   function spawnSlashArc(colorHex, combo) {
@@ -4484,7 +4485,7 @@
     if (state.cdSkill > 0) return;
     state.cdSkill = 3.0;
     act.kind = "skill"; act.t = 0; act.dur = 0.62;
-    throwBomb();
+    bombDelay = 0.24; // tangan mengayun dulu, baru bom lepas
     // Klee melompat kecil mundur saat melempar, seperti di Genshin
     if (state.grounded) { state.velY = 3.4; state.grounded = false; }
     velX -= Math.sin(player.rotation.y) * 1.6;
@@ -5471,6 +5472,10 @@
 
     // Efek pertarungan: partikel, bom, bayangan dash, hujan ulti
     updateParticles(dt);
+    if (bombDelay > 0) {
+      bombDelay -= dt;
+      if (bombDelay <= 0) throwBomb();
+    }
     updateBombs(dt);
     updateGhosts(dt);
     if (state.dashTimer > 0) {
